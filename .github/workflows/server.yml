@@ -12,6 +12,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }} # this repo uses SHA-256, which checkout only handles by branch name
       - name: Build
         run: cargo build --release --locked --manifest-path server-rs/Cargo.toml
         env:
