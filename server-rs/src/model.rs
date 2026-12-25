@@ -1,0 +1,248 @@
+// Everything that talks to LM Studio, and what of a chat is sent to it.
+use crate::{App, db};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+use std::{sync::{Arc, Mutex}, time::Duration};
+use tokio::sync::{Notify, mpsc};
+
+pub struct Model {
+    pub id: String,
+    pub images: bool,
+    pub context: usize,
+}
+
+impl Model {
+    pub fn to_json(&self) -> Value {
+        json!({ "id": self.id, "images": self.images, "context": self.context })
+    }
+}
+
+pub fn current(app: &App, db: &Connection) -> Model {
+    let saved: Option<Value> = db::setting(db, "model").and_then(|v| serde_json::from_str(&v).ok());
+    match saved {
+        Some(v) => Model {
+            id: v["id"].as_str().unwrap_or(&app.config.model).to_string(),
+            images: v["images"].as_bool().unwrap_or(false),
+            context: v["context"].as_u64().map_or(app.config.context_tokens, |c| c as usize),
+        },
+        None => Model { id: app.config.model.clone(), images: true, context: app.config.context_tokens },
+    }
+}
+
+pub fn request(app: &App, method: reqwest::Method, url: String) -> reqwest::RequestBuilder {
+    let builder = app.client.request(method, url).header("content-type", "application/json");
+    if app.config.lm_token.is_empty() { builder } else { builder.bearer_auth(&app.config.lm_token) }
+}
+
+pub async fn online(app: &App) -> bool {
+    let url = format!("{}/models", app.config.lm_url);
+    request(app, reqwest::Method::GET, url).timeout(Duration::from_secs(4)).send().await.is_ok_and(|r| r.status().is_success())
+}
+
+pub async fn list(app: &App) -> Option<Vec<Model>> {
+    let base = app.config.lm_url.trim_end_matches('/').trim_end_matches("/v1");
+    let res = request(app, reqwest::Method::GET, format!("{base}/api/v0/models")).timeout(Duration::from_secs(4)).send().await.ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let body: Value = serde_json::from_slice(&res.bytes().await.ok()?).ok()?;
+    let limit = app.config.context_tokens;
+    Some(body["data"].as_array()?.iter().filter(|m| m["type"] != "embeddings").map(|m| Model {
+        id: m["id"].as_str().unwrap_or_default().to_string(),
+        images: m["type"] == "vlm",
+        context: m["max_context_length"].as_u64().filter(|c| *c > 0).map_or(limit, |c| limit.min(c as usize)),
+    }).collect())
+}
+
+// ---------- what the model receives ----------
+// Cautious estimate: Indonesian text uses about 3 characters per token.
+fn tokens(text: &str) -> usize {
+    text.encode_utf16().count().div_ceil(3)
+}
+const IMAGE_TOKENS: usize = 2000;
+
+pub fn pictures(file: &Value) -> Vec<&str> {
+    match file["pages"].as_array() {
+        Some(pages) => pages.iter().filter_map(Value::as_str).collect(),
+        None => file["image"].as_str().into_iter().collect(),
+    }
+}
+
+// Documents and text together, images as separate parts.
+fn message(role: &str, content: &str, files: &str, can_see: bool) -> (usize, Value) {
+    let files: Vec<Value> = serde_json::from_str(files).unwrap_or_default();
+    let name = |f: &Value| f["name"].as_str().unwrap_or_default().to_string();
+    let mut words: Vec<String> = files.iter()
+        .filter_map(|f| f["text"].as_str().map(|t| format!("<document name=\"{}\">\n{t}\n</document>", name(f))))
+        .collect();
+    if can_see {
+        words.extend(files.iter().filter(|f| f["pages"].is_array()).map(|f| format!(
+            "<document name=\"{}\">\nScanned document: its {} pages are attached as images, in order.\n</document>",
+            name(f), pictures(f).len())));
+    }
+    words.push(content.to_string());
+    let words = words.join("\n\n");
+    let images: Vec<&str> = if can_see { files.iter().flat_map(pictures).collect() } else { Vec::new() };
+    let size = tokens(&words) + images.len() * IMAGE_TOKENS + 8;
+    let content = if images.is_empty() {
+        Value::String(words)
+    } else {
+        let mut parts: Vec<Value> = images.iter().map(|url| json!({ "type": "image_url", "image_url": { "url": url } })).collect();
+        parts.push(json!({ "type": "text", "text": words }));
+        Value::Array(parts)
+    };
+    (size, json!({ "role": role, "content": content }))
+}
+
+pub struct History {
+    pub system: String,
+    pub messages: Vec<Value>,
+    pub from: Option<i64>, // oldest message that still fits, when not all of them do
+}
+
+// The newest messages that fit in the model's context.
+pub fn history(db: &Connection, chat: &str, limit: usize, model: &Model) -> rusqlite::Result<History> {
+    let instructions: Option<String> = db.query_row(
+        "SELECT folders.instructions FROM chats JOIN folders ON folders.id = chats.folder_id WHERE chats.id = ?",
+        [chat], |r| r.get(0)).optional()?;
+    let mut system = String::from("You are VION Chat, a helpful assistant. Reply in the language the user writes in. Format with Markdown. Write formulas as plain text (x² + 1/2), never as LaTeX.");
+    if let Some(text) = instructions.filter(|t| !t.is_empty()) {
+        system.push_str("\n\nInstructions for this folder:\n");
+        system.push_str(&text);
+    }
+    let mut room = model.context as i64 - limit as i64 - tokens(&system) as i64;
+    let mut picked: Vec<(i64, Value)> = Vec::new();
+    let mut dropped = false;
+    let mut query = db.prepare("SELECT id, role, content, files FROM messages WHERE chat_id = ? ORDER BY id DESC")?;
+    let mut rows = query.query([chat])?;
+    while let Some(row) = rows.next()? {
+        let (role, content): (String, String) = (row.get(1)?, row.get(2)?);
+        if role == "assistant" && content.is_empty() {
+            continue;
+        }
+        let (size, part) = message(&role, &content, &row.get::<_, String>(3)?, model.images);
+        room -= size as i64;
+        if room < 0 {
+            dropped = true;
+            break;
+        }
+        picked.push((row.get(0)?, part));
+    }
+    picked.reverse();
+    let skip = picked.iter().take_while(|(_, m)| m["role"] == "assistant").count();
+    picked.drain(..skip);
+    let from = if dropped { picked.first().map(|p| p.0) } else { None };
+    Ok(History { system, messages: picked.into_iter().map(|p| p.1).collect(), from })
+}
+
+pub fn answer_limit(app: &App, think: bool, model: &Model) -> usize {
+    let wanted = if think { app.config.think_tokens } else { app.config.answer_tokens };
+    wanted.min(model.context / 2)
+}
+
+// ---------- generation ----------
+#[derive(Default)]
+pub struct Live {
+    pub text: String,
+    pub think: String,
+    pub listeners: Vec<mpsc::UnboundedSender<Value>>,
+}
+
+#[derive(Default)]
+pub struct Job {
+    pub live: Mutex<Live>,
+    pub abort: Notify,
+}
+
+impl Job {
+    fn add(&self, think: &str, text: &str) {
+        let mut live = self.live.lock().unwrap();
+        live.think.push_str(think);
+        live.text.push_str(text);
+        let event = json!({ "think": think, "text": text });
+        live.listeners.retain(|l| l.send(event.clone()).is_ok());
+    }
+}
+
+// Reads the stream from LM Studio. Returns true when the answer was cut at the token limit.
+async fn stream(app: &App, job: &Job, body: Value) -> Result<bool, String> {
+    let url = format!("{}/chat/completions", app.config.lm_url);
+    let connect = |e: reqwest::Error| if e.is_connect() { "ECONNREFUSED".to_string() } else { e.to_string() };
+    let mut res = request(app, reqwest::Method::POST, url).body(body.to_string()).send().await.map_err(connect)?;
+    if !res.status().is_success() {
+        let status = res.status().as_u16();
+        let detail: String = res.text().await.unwrap_or_default().chars().take(300).collect();
+        return Err(format!("LM Studio {status}: {detail}"));
+    }
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut cut = false;
+    while let Some(part) = res.chunk().await.map_err(|e| e.to_string())? {
+        buffer.extend_from_slice(&part);
+        while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            let line = String::from_utf8_lossy(&line);
+            let Some(data) = line.strip_prefix("data:") else { continue };
+            if data.contains("[DONE]") {
+                continue;
+            }
+            let data: Value = serde_json::from_str(data.trim()).map_err(|e| e.to_string())?;
+            if !data["error"].is_null() {
+                return Err(format!("LM Studio: {}", data["error"]["message"].as_str().unwrap_or("error")));
+            }
+            let choice = &data["choices"][0];
+            cut |= choice["finish_reason"] == "length";
+            let delta = &choice["delta"];
+            let think = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()).unwrap_or("");
+            let text = delta["content"].as_str().unwrap_or("");
+            if !think.is_empty() || !text.is_empty() {
+                job.add(think, text);
+            }
+        }
+    }
+    Ok(cut)
+}
+
+pub async fn generate(app: Arc<App>, job: Arc<Job>, chat: String, mut messages: Vec<Value>, system: String, model: String, think: bool, limit: usize) {
+    messages.insert(0, json!({ "role": "system", "content": system }));
+    // The default Qwen model ignores every other way of turning its reasoning off.
+    let mut body = json!({ "model": model, "messages": messages, "stream": true, "max_tokens": limit });
+    if !think {
+        body["reasoning_effort"] = json!("none");
+    }
+    // None means stopped by the user.
+    let result = tokio::select! {
+        result = stream(&app, &job, body) => Some(result),
+        _ = job.abort.notified() => None,
+    };
+    let (text, thought) = {
+        let live = job.live.lock().unwrap();
+        (live.text.clone(), live.think.clone())
+    };
+    let error = match result {
+        None | Some(Ok(false)) => "",
+        Some(Ok(true)) if !text.is_empty() => "Jawaban terpotong karena terlalu panjang. Ketik \"lanjutkan\".",
+        Some(Ok(true)) => "VION terlalu lama berpikir. Matikan Think, lalu Retry.",
+        Some(Err(err)) => {
+            eprintln!("{} generation failed: {err}", chrono::Utc::now().to_rfc3339());
+            let lower = err.to_lowercase();
+            if err == "ECONNREFUSED" { "LM Studio belum jalan di laptop." }
+            else if lower.contains("image") || lower.contains("vision") { "Model ini belum bisa membaca gambar." }
+            else { "VION gagal menjawab. Coba Retry." }
+        }
+    };
+    {
+        let db = app.db.lock().unwrap();
+        // The chat may have been deleted while VION was answering.
+        let saved = db.execute(
+            "INSERT INTO messages (chat_id, role, content, think, error) SELECT id, 'assistant', ?2, ?3, ?4 FROM chats WHERE id = ?1",
+            params![chat, text, thought, error]);
+        if let Err(err) = saved.and_then(|_| db.execute("UPDATE chats SET updated = ? WHERE id = ?", params![db::now(), chat])) {
+            eprintln!("could not save the answer: {err}");
+        }
+    }
+    app.running.lock().unwrap().remove(&chat);
+    let listeners = std::mem::take(&mut job.live.lock().unwrap().listeners);
+    for listener in listeners {
+        let _ = listener.send(json!({ "done": true }));
+    }
+}

@@ -1,0 +1,567 @@
+// Requests: CORS, the API routes, and the UI files for the laptop itself.
+use crate::{App, db, model};
+use axum::{body::Body, extract::{Request, State}, http::{HeaderMap, HeaderValue, Method, StatusCode, header}, response::{IntoResponse, Response}};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::{sync::Arc, time::Duration};
+use tokio::sync::mpsc;
+
+pub struct Fail(u16, String);
+type Result<T> = std::result::Result<T, Fail>;
+
+fn fail<T>(status: u16, message: &str) -> Result<T> {
+    Err(Fail(status, message.to_string()))
+}
+impl From<rusqlite::Error> for Fail {
+    fn from(err: rusqlite::Error) -> Self {
+        eprintln!("{} {err}", chrono::Utc::now().to_rfc3339());
+        Fail(500, "Ada error di server.".into())
+    }
+}
+
+fn reply(status: u16, body: &Value) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, "application/json"),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    (StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), headers, body.to_string()).into_response()
+}
+
+// ---------- login ----------
+const SESSION_MS: i64 = 90 * 24 * 3600 * 1000;
+const WINDOW_MS: i64 = 15 * 60 * 1000;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len() / 2).filter_map(|i| u8::from_str_radix(text.get(i * 2..i * 2 + 2)?, 16).ok()).collect()
+}
+fn random<const N: usize>() -> [u8; N] {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).expect("no random numbers");
+    bytes
+}
+fn uuid() -> String {
+    let mut b = random::<16>();
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h = hex(&b);
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
+
+// The same scrypt settings as the Node version (N=16384, r=8, p=1), so old passwords keep working.
+async fn derive(password: String, salt: Vec<u8>) -> Vec<u8> {
+    tokio::task::spawn_blocking(move || {
+        let params = scrypt::Params::new(14, 8, 1, 32).expect("scrypt settings");
+        let mut key = vec![0; 32];
+        scrypt::scrypt(password.as_bytes(), &salt, &params, &mut key).expect("scrypt");
+        key
+    }).await.expect("scrypt task")
+}
+
+fn check_new_password(value: &Value) -> Result<&str> {
+    match value.as_str() {
+        Some(p) if (12..=200).contains(&p.encode_utf16().count()) => Ok(p),
+        _ => fail(400, "Password minimal 12 karakter."),
+    }
+}
+
+async fn save_login(app: &App, username: &Value, password: &Value) -> Result<()> {
+    let username = name(username, "Username")?;
+    let password = check_new_password(password)?.to_string();
+    let salt = random::<16>().to_vec();
+    let key = derive(password, salt.clone()).await;
+    let db = app.db.lock().unwrap();
+    db::set_setting(&db, "password", &format!("{}:{}", hex(&salt), hex(&key)))?;
+    db::set_setting(&db, "username", &username)?;
+    db.execute("DELETE FROM sessions", [])?;
+    Ok(())
+}
+
+async fn check_password(app: &App, password: &Value) -> bool {
+    let row = db::setting(&app.db.lock().unwrap(), "password");
+    let (Some(row), Some(password)) = (row, password.as_str()) else { return false };
+    if password.encode_utf16().count() > 200 {
+        return false;
+    }
+    let Some((salt, key)) = row.split_once(':') else { return false };
+    let (salt, key) = (unhex(salt), unhex(key));
+    let found = derive(password.to_string(), salt).await;
+    found.len() == key.len() && found.iter().zip(&key).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
+}
+
+fn new_session(db: &Connection) -> Result<String> {
+    use std::fmt::Write;
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut token = String::new();
+    for byte in random::<43>() {
+        let _ = token.write_char(ALPHABET[(byte & 63) as usize] as char);
+    }
+    db.execute("DELETE FROM sessions WHERE last_used < ?", [db::now() - SESSION_MS])?;
+    db.execute("INSERT INTO sessions VALUES (?, ?)", params![hex(&Sha256::digest(&token)), db::now()])?;
+    Ok(token)
+}
+
+fn require_session(app: &App, headers: &HeaderMap) -> Result<String> {
+    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    let db = app.db.lock().unwrap();
+    if let Some(token) = token {
+        let hash = hex(&Sha256::digest(token));
+        let used: Option<i64> = db.query_row("SELECT last_used FROM sessions WHERE hash = ?", [&hash], |r| r.get(0)).optional()?;
+        if let Some(used) = used.filter(|u| *u >= db::now() - SESSION_MS) {
+            if db::now() - used > 3_600_000 {
+                db.execute("UPDATE sessions SET last_used = ? WHERE hash = ?", params![db::now(), hash])?;
+            }
+            return Ok(hash);
+        }
+    }
+    fail(401, "Silakan login dulu.")
+}
+
+// Runs a password check as one counted attempt, before the slow hashing, so parallel guesses are limited too.
+// Failed logins: 5 per address, 100 in total, per 15 minutes.
+async fn limited(app: &App, ip: &str, check: impl Future<Output = bool>) -> Result<bool> {
+    let id = u64::from_le_bytes(random());
+    {
+        let mut failures = app.failures.lock().unwrap();
+        failures.retain(|f| f.2 > db::now() - WINDOW_MS);
+        if failures.iter().filter(|f| f.1 == ip).count() >= 5 || failures.len() >= 100 {
+            return fail(429, "Terlalu banyak percobaan. Coba lagi 15 menit lagi.");
+        }
+        failures.push((id, ip.to_string(), db::now()));
+    }
+    let ok = check.await;
+    if ok {
+        app.failures.lock().unwrap().retain(|f| f.0 != id);
+    }
+    Ok(ok)
+}
+
+// ---------- input checks ----------
+fn text(value: &Value, max: usize, label: &str) -> Result<String> {
+    match value.as_str() {
+        Some(t) if t.encode_utf16().count() <= max => Ok(t.trim().to_string()),
+        _ => fail(400, &format!("{label} tidak valid.")),
+    }
+}
+fn name(value: &Value, label: &str) -> Result<String> {
+    let result = text(value, 120, label)?;
+    if result.is_empty() {
+        return fail(400, &format!("{label} tidak boleh kosong."));
+    }
+    Ok(result)
+}
+fn folder_id(db: &Connection, value: &Value) -> Result<Option<String>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let id = value.as_str().unwrap_or_default();
+    let found = db.query_row("SELECT 1 FROM folders WHERE id = ?", [id], |_| Ok(())).optional()?;
+    if found.is_none() {
+        return fail(404, "Folder tidak ditemukan.");
+    }
+    Ok(Some(id.to_string()))
+}
+struct Chat {
+    title: String,
+    folder: Option<String>,
+}
+fn get_chat(db: &Connection, id: &str) -> Result<Chat> {
+    let chat = db.query_row("SELECT title, folder_id FROM chats WHERE id = ?", [id], |r| Ok(Chat { title: r.get(0)?, folder: r.get(1)? })).optional()?;
+    chat.ok_or_else(|| Fail(404, "Chat tidak ditemukan.".into()))
+}
+fn jpeg(value: &Value, max: usize) -> Result<String> {
+    let valid = value.as_str().filter(|v| v.len() <= max).filter(|v| {
+        v.strip_prefix("data:image/jpeg;base64,").is_some_and(|data| {
+            let body = data.trim_end_matches('=');
+            !body.is_empty() && body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+        })
+    });
+    match valid {
+        Some(v) => Ok(v.to_string()),
+        None => fail(400, "Gambar tidak valid."),
+    }
+}
+const SCAN_PAGES: usize = 10;
+fn read_files(value: &Value) -> Result<Vec<Value>> {
+    let list = match value {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(list) if list.len() <= 10 => list,
+        _ => return fail(400, "Maksimal 10 file per pesan."),
+    };
+    list.iter().map(|f| {
+        let label = name(&f["name"], "Nama file")?.replace(['"', '<', '>', '\r', '\n'], "_");
+        if let Some(pages) = f.get("pages") {
+            let pages = pages.as_array().filter(|p| !p.is_empty() && p.len() <= SCAN_PAGES)
+                .ok_or_else(|| Fail(400, format!("Maksimal {SCAN_PAGES} halaman scan per file.")))?;
+            let pages = pages.iter().map(|p| jpeg(p, 2_000_000)).collect::<Result<Vec<_>>>()?;
+            return Ok(json!({ "name": label, "pages": pages, "thumb": jpeg(&f["thumb"], 100_000)? }));
+        }
+        if f.get("image").is_none() {
+            return Ok(json!({ "name": label, "text": text(&f["text"], 1_000_000, "Isi dokumen")? }));
+        }
+        Ok(json!({ "name": label, "image": jpeg(&f["image"], 2_000_000)?, "thumb": jpeg(&f["thumb"], 100_000)? }))
+    }).collect()
+}
+
+// ---------- routes ----------
+fn client_ip(headers: &HeaderMap) -> String {
+    // Tailscale appends the real visitor address, so only the last entry is trusted.
+    let forwarded: Vec<&str> = headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).collect();
+    let last = forwarded.join(",").rsplit(',').next().unwrap_or_default().trim().to_string();
+    if last.is_empty() { "127.0.0.1".into() } else { last }
+}
+// First-time setup is only possible from a browser on the laptop itself.
+fn is_local(app: &App, headers: &HeaderMap) -> bool {
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let port = app.config.port;
+    !headers.contains_key("x-forwarded-for") && (host == format!("localhost:{port}") || host == format!("127.0.0.1:{port}"))
+}
+
+fn library(db: &Connection) -> Result<Value> {
+    let folders = db.prepare("SELECT id, name, instructions FROM folders ORDER BY name COLLATE NOCASE")?
+        .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "instructions": r.get::<_, String>(2)? })))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let chats = db.prepare("SELECT id, folder_id, title, updated FROM chats ORDER BY updated DESC")?
+        .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "folderId": r.get::<_, Option<String>>(1)?, "title": r.get::<_, String>(2)?, "updated": r.get::<_, i64>(3)? })))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(json!({ "folders": folders, "chats": chats }))
+}
+
+fn show_chat(app: &App, db: &Connection, id: &str) -> Result<Value> {
+    let chat = get_chat(db, id)?;
+    let messages = db.prepare("SELECT id, role, content, think, files, error FROM messages WHERE chat_id = ? ORDER BY id")?
+        .query_map([id], |r| {
+            let files: Vec<Value> = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
+            let files: Vec<Value> = files.iter().map(|f| {
+                let mut out = Map::new();
+                for key in ["name", "thumb"] {
+                    if let Some(v) = f.get(key) {
+                        out.insert(key.into(), v.clone());
+                    }
+                }
+                Value::Object(out)
+            }).collect();
+            Ok(json!({ "id": r.get::<_, i64>(0)?, "role": r.get::<_, String>(1)?, "content": r.get::<_, String>(2)?,
+                "think": r.get::<_, String>(3)?, "files": files, "error": r.get::<_, String>(5)? }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let current = model::current(app, db);
+    let from = model::history(db, id, model::answer_limit(app, false, &current), &current)?.from;
+    let running = app.running.lock().unwrap().contains_key(id);
+    Ok(json!({ "id": id, "title": chat.title, "folderId": chat.folder, "messages": messages, "running": running, "remembersFrom": from }))
+}
+
+// Send a message. With `from`, that message and everything after it is replaced (Edit and Retry).
+fn send(app: &Arc<App>, id: &str, body: &Value) -> Result<Value> {
+    let db = app.db.lock().unwrap();
+    get_chat(&db, id)?;
+    if app.running.lock().unwrap().contains_key(id) {
+        return fail(409, "VION masih menjawab di chat ini.");
+    }
+    let mut files = read_files(&body["files"])?;
+    let content = match body.get("content") {
+        None => None,
+        Some(v) => Some(text(v, 500_000, "Pesan")?),
+    };
+    let think = body["think"] == true;
+    let current = model::current(app, &db);
+    if !current.images && files.iter().any(|f| !model::pictures(f).is_empty()) {
+        return fail(400, "Model yang dipilih tidak bisa membaca gambar. Ganti model dulu.");
+    }
+    let limit = model::answer_limit(app, think, &current);
+    // Rolled back when dropped without a commit.
+    let change = db.unchecked_transaction()?;
+    if let Some(from) = body.get("from") {
+        let from = from.as_i64().or_else(|| from.as_str()?.parse().ok()).unwrap_or(-1);
+        let old: Option<(i64, String, String)> = db.query_row("SELECT id, role, files FROM messages WHERE id = ? AND chat_id = ?",
+            params![from, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        let Some((old_id, role, old_files)) = old else { return fail(404, "Pesan tidak ditemukan.") };
+        if role == "user" {
+            let mut kept: Vec<Value> = serde_json::from_str(&old_files).unwrap_or_default(); // an edit keeps its documents
+            kept.append(&mut files);
+            files = kept;
+        }
+        db.execute("DELETE FROM messages WHERE chat_id = ? AND id >= ?", params![id, old_id])?;
+    }
+    if let Some(content) = content {
+        if content.is_empty() && files.is_empty() {
+            return fail(400, "Pesan masih kosong.");
+        }
+        db.execute("INSERT INTO messages (chat_id, role, content, files) VALUES (?, 'user', ?, ?)",
+            params![id, content, Value::Array(files).to_string()])?;
+    }
+    let last: Option<String> = db.query_row("SELECT role FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT 1", [id], |r| r.get(0)).optional()?;
+    if last.as_deref() != Some("user") {
+        return fail(400, "Tidak ada pesan untuk dijawab.");
+    }
+    let history = model::history(&db, id, limit, &current)?;
+    if history.messages.is_empty() {
+        return fail(413, "Pesan atau file terlalu panjang untuk model ini. Coba bagi menjadi beberapa bagian.");
+    }
+    db.execute("UPDATE chats SET updated = ? WHERE id = ?", params![db::now(), id])?;
+    change.commit()?;
+    let job = Arc::new(model::Job::default());
+    app.running.lock().unwrap().insert(id.to_string(), job.clone());
+    // Keeps going when the phone locks or loses signal.
+    tokio::spawn(model::generate(app.clone(), job, id.to_string(), history.messages, history.system, current.id, think, limit));
+    Ok(json!({}))
+}
+
+// First event is everything written so far, then the live pieces.
+fn follow(app: &App, id: &str) -> Result<Response> {
+    get_chat(&app.db.lock().unwrap(), id)?;
+    let (sender, mut receiver) = mpsc::unbounded_channel::<Value>();
+    match app.running.lock().unwrap().get(id) {
+        Some(job) => {
+            let mut live = job.live.lock().unwrap();
+            let _ = sender.send(json!({ "think": live.think, "text": live.text }));
+            live.listeners.push(sender);
+        }
+        None => {
+            let _ = sender.send(json!({ "done": true }));
+        }
+    }
+    let events = async_stream(async move |out: mpsc::Sender<String>| {
+        loop {
+            let (line, done) = match tokio::time::timeout(Duration::from_secs(15), receiver.recv()).await {
+                Ok(Some(event)) => (format!("data: {event}\n\n"), event["done"] == true),
+                Ok(None) => break,
+                Err(_) => (": keep\n\n".to_string(), false),
+            };
+            if out.send(line).await.is_err() || done {
+                break;
+            }
+        }
+    });
+    Ok(([(header::CONTENT_TYPE, "text/event-stream"), (header::CACHE_CONTROL, "no-store")], events).into_response())
+}
+
+// A response body fed by a task through a channel.
+fn async_stream<F: Future<Output = ()> + Send + 'static>(feed: impl FnOnce(mpsc::Sender<String>) -> F) -> Body {
+    let (sender, receiver) = mpsc::channel::<String>(16);
+    tokio::spawn(feed(sender));
+    Body::from_stream(futures_util::stream::unfold(receiver, async |mut receiver| {
+        receiver.recv().await.map(|line| (Ok::<_, std::convert::Infallible>(line), receiver))
+    }))
+}
+
+const READ_LIMIT: usize = 15_000_000;
+async fn read_body(body: Body) -> Result<Value> {
+    let Ok(bytes) = axum::body::to_bytes(body, READ_LIMIT).await else { return fail(413, "Ukuran pesan terlalu besar.") };
+    if bytes.is_empty() {
+        return Ok(json!({}));
+    }
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(v) if v.is_object() || v.is_array() => Ok(v),
+        _ => fail(400, "Format tidak valid."),
+    }
+}
+
+async fn api(app: &Arc<App>, request: Request) -> Result<Response> {
+    let (head, body) = request.into_parts();
+    let path: Vec<&str> = head.uri.path().split('/').skip(2).collect();
+    let id = path.get(1).copied().unwrap_or_default();
+    if path.len() > 1 && !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') || path.len() > 1 && id.is_empty() {
+        return fail(404, "Tidak ditemukan.");
+    }
+    // The route as written in the table below, with the id replaced by ":id".
+    let mut shape = path.clone();
+    if shape.len() > 1 {
+        shape[1] = ":id";
+    }
+    let route = format!("{} {}", head.method, shape.join("/"));
+    let open = matches!(route.as_str(), "GET health" | "POST setup" | "POST login");
+    const ROUTES: &[&str] = &["POST logout", "POST password", "GET status", "GET models", "POST model", "GET library", "POST folders",
+        "PATCH folders/:id", "DELETE folders/:id", "POST chats", "GET chats/:id", "PATCH chats/:id", "DELETE chats/:id",
+        "POST chats/:id/send", "POST chats/:id/stop", "GET chats/:id/stream"];
+    if !open && !ROUTES.contains(&route.as_str()) {
+        return fail(404, "Tidak ditemukan.");
+    }
+    let session = if open { String::new() } else { require_session(app, &head.headers)? };
+    let body = if head.method == Method::GET { json!({}) } else { read_body(body).await? };
+    let done = json!({});
+    let result = match route.as_str() {
+        "GET health" => {
+            let setup = !db::has_password(&app.db.lock().unwrap()) && is_local(app, &head.headers);
+            json!({ "ok": true, "setup": setup })
+        }
+        "POST setup" => {
+            if db::has_password(&app.db.lock().unwrap()) || !is_local(app, &head.headers) {
+                return fail(403, "Password hanya bisa dibuat dari laptop.");
+            }
+            save_login(app, &body["username"], &body["password"]).await?;
+            json!({ "token": new_session(&app.db.lock().unwrap())? })
+        }
+        "POST login" => {
+            let check = async {
+                let password = check_password(app, &body["password"]).await;
+                let expected = db::setting(&app.db.lock().unwrap(), "username").unwrap_or_default();
+                password && body["username"].as_str().is_some_and(|u| u.trim().to_lowercase() == expected.to_lowercase())
+            };
+            if !limited(app, &client_ip(&head.headers), check).await? {
+                return fail(401, "Username atau password salah.");
+            }
+            json!({ "token": new_session(&app.db.lock().unwrap())? })
+        }
+        "POST logout" => {
+            let db = app.db.lock().unwrap();
+            if body["all"] == true {
+                db.execute("DELETE FROM sessions", [])?;
+            } else {
+                db.execute("DELETE FROM sessions WHERE hash = ?", [&session])?;
+            }
+            done
+        }
+        // Changing the password logs out every device; this one gets a new session.
+        "POST password" => {
+            check_new_password(&body["password"])?;
+            // Not 401: that would log this device out for a typo.
+            if !limited(app, &client_ip(&head.headers), check_password(app, &body["current"])).await? {
+                return fail(400, "Password lama salah.");
+            }
+            if body["password"] == body["current"] {
+                return fail(400, "Password baru harus beda dari yang lama.");
+            }
+            let username = db::setting(&app.db.lock().unwrap(), "username").unwrap_or_default();
+            save_login(app, &Value::String(username), &body["password"]).await?;
+            json!({ "token": new_session(&app.db.lock().unwrap())? })
+        }
+        "GET status" => {
+            let online = model::online(app).await;
+            json!({ "online": online, "model": model::current(app, &app.db.lock().unwrap()).id })
+        }
+        "GET models" | "POST model" => {
+            let Some(models) = model::list(app).await else { return fail(503, "LM Studio belum jalan di laptop.") };
+            let db = app.db.lock().unwrap();
+            if head.method == Method::GET {
+                json!({ "current": model::current(app, &db).id, "models": models.iter().map(model::Model::to_json).collect::<Vec<_>>() })
+            } else {
+                let Some(found) = models.iter().find(|m| body["id"] == m.id.as_str()) else { return fail(404, "Model tidak ditemukan di LM Studio.") };
+                db::set_setting(&db, "model", &found.to_json().to_string())?;
+                done
+            }
+        }
+        "GET library" => library(&app.db.lock().unwrap())?,
+        "POST folders" => {
+            let db = app.db.lock().unwrap();
+            let new = uuid();
+            db.execute("INSERT INTO folders VALUES (?, ?, ?, ?)", params![new, name(&body["name"], "Nama folder")?,
+                text(body.get("instructions").filter(|v| !v.is_null()).unwrap_or(&json!("")), 20_000, "Instructions")?, db::now()])?;
+            json!({ "id": new })
+        }
+        "PATCH folders/:id" => {
+            let db = app.db.lock().unwrap();
+            folder_id(&db, &json!(id))?;
+            db.execute("UPDATE folders SET name = ?, instructions = ? WHERE id = ?", params![name(&body["name"], "Nama folder")?,
+                text(body.get("instructions").filter(|v| !v.is_null()).unwrap_or(&json!("")), 20_000, "Instructions")?, id])?;
+            done
+        }
+        // Chats inside a deleted folder are kept and move to "no folder".
+        "DELETE folders/:id" => {
+            app.db.lock().unwrap().execute("DELETE FROM folders WHERE id = ?", [id])?;
+            done
+        }
+        "POST chats" => {
+            let db = app.db.lock().unwrap();
+            let new = uuid();
+            db.execute("INSERT INTO chats VALUES (?, ?, ?, ?)",
+                params![new, folder_id(&db, &body["folderId"])?, name(&body["title"], "Judul")?, db::now()])?;
+            json!({ "id": new })
+        }
+        "GET chats/:id" => show_chat(app, &app.db.lock().unwrap(), id)?,
+        "PATCH chats/:id" => {
+            let db = app.db.lock().unwrap();
+            let chat = get_chat(&db, id)?;
+            let title = match body.get("title") { None => chat.title, Some(v) => name(v, "Judul")? };
+            let folder = match body.get("folderId") { None => chat.folder, Some(v) => folder_id(&db, v)? };
+            db.execute("UPDATE chats SET title = ?, folder_id = ? WHERE id = ?", params![title, folder, id])?;
+            done
+        }
+        "DELETE chats/:id" => {
+            if let Some(job) = app.running.lock().unwrap().get(id) {
+                job.abort.notify_one();
+            }
+            app.db.lock().unwrap().execute("DELETE FROM chats WHERE id = ?", [id])?;
+            done
+        }
+        "POST chats/:id/send" => send(app, id, &body)?,
+        "POST chats/:id/stop" => {
+            if let Some(job) = app.running.lock().unwrap().get(id) {
+                job.abort.notify_one();
+            }
+            done
+        }
+        "GET chats/:id/stream" => return follow(app, id),
+        _ => return fail(404, "Tidak ditemukan."),
+    };
+    Ok(reply(200, &result))
+}
+
+// ---------- UI for the laptop itself (the phone loads the same files from GitHub Pages) ----------
+fn serve_file(app: &App, path: &str) -> Result<Response> {
+    let missing = || Fail(404, "Tidak ditemukan.".into());
+    let path = percent_encoding::percent_decode_str(path).decode_utf8().map_err(|_| missing())?;
+    let relative = if path == "/" { "index.html" } else { path.trim_start_matches('/') };
+    // Only plain names: no "..", drive letters or backslashes.
+    if relative.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.contains(['\\', ':'])) {
+        return Err(missing());
+    }
+    let file = app.config.docs.join(relative);
+    let data = std::fs::read(&file).map_err(|_| missing())?;
+    let kind = match file.extension().and_then(|e| e.to_str()).unwrap_or_default() {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript",
+        "css" => "text/css",
+        "json" => "application/json",
+        "webmanifest" => "application/manifest+json",
+        "png" => "image/png",
+        "svg" => "image/svg+xml",
+        "woff2" => "font/woff2",
+        "wasm" => "application/wasm",
+        _ => "application/octet-stream",
+    };
+    let headers = [
+        (header::CONTENT_TYPE, kind),
+        (header::CACHE_CONTROL, "no-cache"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+    ];
+    Ok((headers, data).into_response())
+}
+
+pub async fn handle(State(app): State<Arc<App>>, request: Request) -> Response {
+    let origin = request.headers().get(header::ORIGIN).cloned();
+    if let Some(origin) = &origin {
+        let port = app.config.port;
+        let allowed = [app.config.ui_origin.clone(), format!("http://localhost:{port}"), format!("http://127.0.0.1:{port}")];
+        if !origin.to_str().is_ok_and(|o| allowed.iter().any(|a| a == o)) {
+            return reply(403, &json!({ "error": "Origin tidak diizinkan." }));
+        }
+    }
+    let mut response = if request.method() == Method::OPTIONS {
+        (StatusCode::NO_CONTENT, [
+            (header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, PATCH, DELETE"),
+            (header::ACCESS_CONTROL_ALLOW_HEADERS, "authorization, content-type"),
+            (header::ACCESS_CONTROL_MAX_AGE, "600"),
+        ]).into_response()
+    } else {
+        let path = request.uri().path().to_string();
+        let result = if path.starts_with("/api/") {
+            api(&app, request).await
+        } else if request.method() == Method::GET {
+            serve_file(&app, &path)
+        } else {
+            fail(405, "Method tidak didukung.")
+        };
+        result.unwrap_or_else(|Fail(status, error)| reply(status, &json!({ "error": error })))
+    };
+    if let Some(origin) = origin {
+        response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        response.headers_mut().insert(header::VARY, HeaderValue::from_static("origin"));
+    }
+    response
+}

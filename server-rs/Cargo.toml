@@ -1,0 +1,23 @@
+[package]
+name = "vion-chat"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+futures-util = { version = "0.3", default-features = false }
+getrandom = "0.3"
+percent-encoding = "2"
+reqwest = { version = "0.13", default-features = false }
+rusqlite = { version = "0.37", features = ["bundled"] }
+scrypt = { version = "0.11", default-features = false }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "macros", "net", "sync", "time"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

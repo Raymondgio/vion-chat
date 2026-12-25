@@ -47,7 +47,7 @@ const backups = path.join(data, 'backup');
 let child;
 test.before(async () => {
   await new Promise((r) => lm.listen(LM_PORT, '127.0.0.1', r));
-  child = spawn(process.execPath, ['server/server.mjs'], {
+  child = spawn(process.env.SERVER_BIN || process.execPath, process.env.SERVER_BIN ? [] : ['server/server.mjs'], {
     env: { ...process.env, PORT, LM_URL: `http://127.0.0.1:${LM_PORT}/v1`, VION_CHAT_DATA: data, VION_CHAT_BACKUP: backups }, stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise((r) => child.stdout.once('data', r));
