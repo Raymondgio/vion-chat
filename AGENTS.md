@@ -14,7 +14,9 @@ Reply to the owner in Indonesian with English technical terms, short and simple.
 - The owner opens only the github.io address. Tailscale Funnel is the hidden link to the laptop.
 - Chats stay in SQLite on the laptop (`data/`), never in Git or on GitHub Pages.
 - LM Studio stays on localhost. Only this server talks to it.
-- No npm dependencies on the server and no build step for the UI. Libraries are files in `docs/vendor/`.
+- Server and UI are written in Rust (owner's choice, to keep it light). The only JavaScript left is `docs/pdf.js`
+  with pdf.js in `docs/vendor/`, a two-line loader (`docs/app.js`), `sw.js` and `config.js`.
+- GitHub Pages has no build step, so the built UI (`docs/pkg/`) is committed. No npm dependencies.
 - The model is picked in the app from what LM Studio offers; the choice is saved in `data/`.
 - Think is off by default (`reasoning_effort: "none"`): with it on, this model can spend 2000+ tokens before answering.
 - Look: "Jakarta Blue", chosen by the owner: cobalt accent, Plus Jakarta Sans only (`docs/fonts/`, OFL). Keep text contrast above 4.5:1.
@@ -22,15 +24,15 @@ Reply to the owner in Indonesian with English technical terms, short and simple.
   becomes up to 10 page images.
 
 ## Code map
-- `server/server.mjs`: everything on the server. Routes are in one `routes` table.
-- `docs/app.js`: the whole UI. `docs/style.css`: colors are variables at the top, light and dark.
-- `docs/export.js`: makes the .docx download, no library.
+- `server-rs/src/`: `http.rs` routes and login, `model.rs` LM Studio and context, `db.rs` SQLite and backup.
+- `ui-rs/src/`: `lib.rs` the whole UI, `files.rs` attachments, `markdown.rs`, `docx.rs` (read and write), `dom.rs`.
+- `build-ui.sh`: builds `ui-rs/` into `docs/pkg/`. `docs/style.css`: colors are variables at the top.
 - `docs/config.js`: public server address, written by `server/publish.ps1`.
-- `test/server.test.mjs`: server tests with a fake LM Studio.
+- `test/server.test.mjs`: server tests with a fake LM Studio. `cargo test` in `ui-rs/`: UI safety tests.
 
 ## Rules
 - Every route needs a session unless it has `open: true`. Password setup works only from the laptop.
-- Model output goes through DOMPurify (`markdown()`); use `textContent` for everything else.
+- Model output goes through `markdown::render`, which shows raw HTML as text; use `set_text_content` for everything else.
 - An answer keeps generating when the phone disconnects; the UI reconnects through `/stream`.
 - The repo is public: no passwords, tokens, chats or personal data in commits.
-- Run `npm test` after a server change, and check the UI at 390 px and 1280 px wide.
+- Build the server, then run `npm test` after a server change. Run `sh build-ui.sh` after a UI change, and check the UI at 390 px and 1280 px wide.

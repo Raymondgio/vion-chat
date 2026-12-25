@@ -7,15 +7,16 @@ Folder berisi chat, instructions per folder, upload gambar, PDF, Word dan teks.
 HP -> GitHub Pages (UI) -> Tailscale Funnel (HTTPS) -> server di laptop -> LM Studio -> model
 ```
 
-- `docs/` UI, dipublish oleh GitHub Pages. Tidak ada build step.
-- `server/` server Node.js tanpa dependency npm: login, folder, chat, streaming.
+- `ui-rs/` UI dalam Rust (WebAssembly). Hasil build ada di `docs/pkg/`, dipublish oleh GitHub Pages bersama `docs/`.
+- `server-rs/` server dalam Rust: login, folder, chat, streaming. GitHub Actions membuat `vion-chat.exe`.
+- `server/` script Windows: install, start, stop, publish.
 - `data/` database chat dan config. Hanya ada di laptop, tidak pernah masuk Git.
 
 Update: `git pull`, lalu jalankan `server\install.ps1` lagi. Stop sementara: `server\stop.ps1`.
 
 ## Pasang di laptop (Windows)
 
-Perlu Node.js 22.13+, LM Studio dengan minimal satu model, dan Tailscale.
+Perlu LM Studio dengan minimal satu model, dan Tailscale.
 
 1. `powershell -ExecutionPolicy Bypass -File server\install.ps1` (jalan otomatis setiap login Windows)
 2. Buka http://localhost:8787 dan buat username dan password.
@@ -32,10 +33,23 @@ misalnya di disk kedua, bisa diisi di `data/config.json` sebagai `"backupDir"`. 
 delete `vion-chat.db-wal` dan `vion-chat.db-shm` di `data/`, copy satu file backup menjadi `data/vion-chat.db`,
 lalu `server\install.ps1`.
 
-Lupa password: jalankan `server\stop.ps1`, lalu jalankan
-`node -e "new (require('node:sqlite').DatabaseSync)('data/vion-chat.db').exec('DELETE FROM settings; DELETE FROM sessions')"`
-jalankan `server\install.ps1`, dan buka http://localhost:8787. Chat tidak ikut deleted.
+Lupa password: jalankan `server\stop.ps1`, lalu `bin\vion-chat.exe reset-password`, lalu `server\install.ps1`,
+dan buka http://localhost:8787. Chat tidak ikut deleted.
 
-## Test
+## Ubah kode dan test
 
-`npm test`
+- UI: `sh build-ui.sh` (Git Bash), lalu commit `docs/pkg/` juga.
+- Server: `cargo build --release --manifest-path server-rs/Cargo.toml`, lalu `npm test` (test memakai Node.js).
+
+## Architecture
+
+```mermaid
+flowchart TD
+  HP["HP: browser<br/>UI Rust (WebAssembly)"] -->|"HTTPS + login"| TS[Tailscale Funnel]
+  GH["GitHub Pages: docs/"] -.->|"file tampilan"| HP
+  TS --> S
+  subgraph Laptop
+    S["server Rust<br/>127.0.0.1:8787"] --> DB[("SQLite data/<br/>+ backup harian")]
+    S --> LM["LM Studio 127.0.0.1:1234<br/>model di GPU"]
+  end
+```

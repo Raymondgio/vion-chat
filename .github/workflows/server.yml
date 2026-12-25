@@ -1,0 +1,31 @@
+# Builds the Windows server, runs the tests against it, and publishes it for server/install.ps1.
+name: server
+on:
+  push:
+    branches: [main, rust]
+    paths: [server-rs/**, test/**, .github/workflows/server.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --release --locked --manifest-path server-rs/Cargo.toml
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static # runs without extra Windows runtimes
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test
+        run: node --test
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view server || gh release create server --title "VION Chat server (Windows)" --notes "Built by GitHub Actions; installed by server/install.ps1."
+          gh release upload server server-rs/target/release/vion-chat.exe --clobber
+          gh release edit server --notes "Built from commit $GITHUB_SHA."

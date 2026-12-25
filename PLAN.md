@@ -48,4 +48,4 @@ Later, only if missed in daily use: web search, voice input.
 ## Working on this repo
 - One agent at a time. Start with `git pull`, end with commit and push.
 - Pushing to `main` publishes `docs/` to the live site within minutes. Test on http://localhost:8787 first.
-- After a change in `server/`, run `server\install.ps1` to restart it. A change in `docs/` needs no restart.
+- A server change is built by GitHub Actions; then run `server\install.ps1` to update the laptop. A UI change needs `sh build-ui.sh` and a push.

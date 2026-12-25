@@ -69,6 +69,14 @@ async fn main() {
     let root = root();
     let data = env("VION_CHAT_DATA").map(PathBuf::from).unwrap_or_else(|| root.join("data"));
     std::fs::create_dir_all(&data).expect("cannot create the data folder");
+    // Forgotten password: clears the login, so it can be made again on the laptop. Chats stay.
+    if std::env::args().any(|a| a == "reset-password") {
+        let db = db::open(&data.join("vion-chat.db")).expect("cannot open the database");
+        db.execute_batch("DELETE FROM settings WHERE key IN ('password', 'username'); DELETE FROM sessions")
+            .expect("cannot clear the login");
+        println!("Login dihapus. Buka http://localhost:8787 untuk membuat yang baru.");
+        return;
+    }
     let config = config(&root, &data);
     let port = config.port;
     let app = Arc::new(App {

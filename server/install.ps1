@@ -1,5 +1,13 @@
 # Runs VION Chat in the background at every Windows login. Undo: server\uninstall.ps1
+$ErrorActionPreference = 'Stop'
 $name = 'VION Chat'
+# The server is built by GitHub Actions; download it before stopping the running one.
+$bin = Join-Path (Split-Path $PSScriptRoot -Parent) 'bin'
+$exe = Join-Path $bin 'vion-chat.exe'
+New-Item -ItemType Directory -Force $bin | Out-Null
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$ProgressPreference = 'SilentlyContinue'
+Invoke-WebRequest -UseBasicParsing 'https://github.com/Raymondgio/vion-chat/releases/download/server/vion-chat.exe' -OutFile "$exe.new"
 $start = Join-Path $PSScriptRoot 'start.ps1'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$start`""
@@ -8,5 +16,6 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Force -ErrorAction Stop | Out-Null
 & "$PSScriptRoot\stop.ps1" # so an update takes effect
 Start-Sleep -Seconds 1
+Move-Item -Force "$exe.new" $exe
 Start-ScheduledTask -TaskName $name
 Write-Host 'VION Chat jalan di http://localhost:8787'

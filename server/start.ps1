@@ -9,6 +9,6 @@ if (-not (Test-Path $lms)) { $lms = (Get-Command lms -ErrorAction SilentlyContin
 while ($true) {
     if ($lms) { & $lms server start *> $null }
     if ((Test-Path $log) -and (Get-Item $log).Length -gt 5MB) { Remove-Item $log }
-    cmd /c "node --disable-warning=ExperimentalWarning `"$root\server\server.mjs`" >> `"$log`" 2>&1"
+    cmd /c "cd /d `"$root`" && `"$root\bin\vion-chat.exe`" >> `"$log`" 2>&1"
     Start-Sleep -Seconds 10
 }
