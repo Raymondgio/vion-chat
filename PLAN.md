@@ -14,9 +14,9 @@ Open raymondgio.github.io/vion-chat on a phone, log in, and chat with the AI mod
 
 ## To go live
 - [x] Real Qwen model checked in LM Studio: text and images work, about 90 tokens per second
-- [ ] Install on the laptop
-- [ ] Create the login on the laptop
-- [ ] Owner: install Tailscale and sign in, then run `server/publish.ps1`
+- [x] Installed in C:\vion-chat, starts at Windows login; login created; Tailscale signed in
+- [x] Real model: 30-page document in about 12 s, image about 1 s
+- [ ] Run `server/publish.ps1`
 - [ ] Owner: turn on GitHub Pages (`main`, `/docs`)
 - [ ] Test from the phone on mobile data
 

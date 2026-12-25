@@ -1,4 +1,6 @@
 # Starts LM Studio's local server and VION Chat, and restarts VION Chat if it stops.
+$mutex = New-Object Threading.Mutex($false, 'Local\VionChat')
+try { if (-not $mutex.WaitOne(0)) { exit } } catch [Threading.AbandonedMutexException] { } # already running
 $root = Split-Path $PSScriptRoot -Parent
 $log = Join-Path $root 'data\server.log'
 New-Item -ItemType Directory -Force (Join-Path $root 'data') | Out-Null

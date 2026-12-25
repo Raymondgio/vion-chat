@@ -150,6 +150,8 @@ test('another model can be picked, and its smaller context is respected', async 
   assert.equal((await api('POST', '/api/model', { id: 'kecil' })).status, 200);
   const id = await newChat();
   assert.equal((await api('POST', `/api/chats/${id}/send`, { content: 'a'.repeat(20000) })).status, 413);
+  const image = 'data:image/jpeg;base64,AAAA';
+  assert.equal((await api('POST', `/api/chats/${id}/send`, { content: 'x', files: [{ name: 'x', image, thumb: image }] })).status, 400);
   await api('POST', `/api/chats/${id}/send`, { content: 'hai' });
   await answered(id);
   assert.deepEqual([seen.at(-1).model, seen.at(-1).max_tokens], ['kecil', 4096]);

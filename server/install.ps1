@@ -6,5 +6,7 @@ $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless p
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
 Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Force -ErrorAction Stop | Out-Null
+& "$PSScriptRoot\stop.ps1" # so an update takes effect
+Start-Sleep -Seconds 1
 Start-ScheduledTask -TaskName $name
 Write-Host 'VION Chat jalan di http://localhost:8787'

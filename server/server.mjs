@@ -128,7 +128,7 @@ const isLocal = (req) => !req.headers['x-forwarded-for'] && LOCAL_HOSTS.has(req.
 // ---------- model ----------
 function currentModel() {
   const row = one("SELECT value FROM settings WHERE key = 'model'");
-  return row ? JSON.parse(row.value) : { id: CONFIG.model, context: CONFIG.contextTokens };
+  return row ? JSON.parse(row.value) : { id: CONFIG.model, images: true, context: CONFIG.contextTokens };
 }
 async function chatModels() {
   const url = new URL('/api/v0/models', CONFIG.lmUrl);
@@ -148,11 +148,11 @@ const tokens = (text) => Math.ceil(text.length / 3);
 const IMAGE_TOKENS = 2000;
 
 // What the model receives for one message: documents and text together, images as separate parts.
-function modelMessage(message) {
+function modelMessage(message, canSee) {
   const files = JSON.parse(message.files);
   const documents = files.filter((f) => !f.image).map((f) => `<document name="${f.name}">\n${f.text}\n</document>`);
   const words = [...documents, message.content].join('\n\n');
-  const images = files.filter((f) => f.image);
+  const images = canSee ? files.filter((f) => f.image) : [];
   return {
     size: tokens(words) + images.length * IMAGE_TOKENS + 8,
     message: {
@@ -164,16 +164,17 @@ function modelMessage(message) {
   };
 }
 
-function buildPrompt(chat, limit, context) {
+function buildPrompt(chat, limit, model) {
   const folder = chat.folder_id && one('SELECT instructions FROM folders WHERE id = ?', chat.folder_id);
   const system = 'You are VION Chat, a helpful assistant. Reply in the language the user writes in.'
+    + ' Format with Markdown. Write formulas as plain text (x² + 1/2), never as LaTeX.'
     + (folder?.instructions ? `\n\nInstructions for this folder:\n${folder.instructions}` : '');
-  let room = context - limit - tokens(system);
+  let room = model.context - limit - tokens(system);
   const picked = [];
   const history = all('SELECT * FROM messages WHERE chat_id = ? ORDER BY id DESC', chat.id);
   for (const message of history) {
     if (message.role === 'assistant' && !message.content) continue;
-    const part = modelMessage(message);
+    const part = modelMessage(message, model.images);
     room -= part.size;
     if (room < 0) break;
     picked.unshift(part.message);
@@ -376,6 +377,9 @@ const routes = {
     const think = body.think === true;
     const model = currentModel();
     // A small model keeps at least half of its room for the question.
+    if (!model.images && files.some((f) => f.image)) {
+      throw new HttpError(400, 'Model yang dipilih tidak bisa membaca gambar. Ganti model dulu.');
+    }
     const limit = Math.min(think ? CONFIG.thinkTokens : CONFIG.answerTokens, Math.floor(model.context / 2));
     let prompt;
     db.exec('BEGIN');
@@ -394,7 +398,7 @@ const routes = {
       if (one('SELECT role FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT 1', id)?.role !== 'user') {
         throw new HttpError(400, 'Tidak ada pesan untuk dijawab.');
       }
-      prompt = buildPrompt(chat, limit, model.context);
+      prompt = buildPrompt(chat, limit, model);
       run('UPDATE chats SET updated = ? WHERE id = ?', Date.now(), id);
       db.exec('COMMIT');
     } catch (err) {

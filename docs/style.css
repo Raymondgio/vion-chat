@@ -73,9 +73,13 @@ h2#title { margin: 0; font-size: 16px; line-height: 1.35; overflow: hidden; text
 .empty { margin: 14vh 0 0; }
 .empty h3 { font-size: 26px; line-height: 1.25; margin: 0 0 6px; text-wrap: balance; }
 .empty p { margin: 0; color: var(--soft); max-width: 46ch; }
+.starters { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.starters button { min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 22px; background: var(--card); font-weight: 600; font-size: 15px; }
+.starters button:hover { border-color: var(--accent); color: var(--accent); }
 .msg.user { align-self: flex-end; max-width: 85%; }
 .msg.user .body { background: var(--mine); border-radius: 16px 16px 4px 16px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.user .tools { justify-content: flex-end; }
+.msg.user > div:first-child { text-align: right; }
 .msg.assistant { min-width: 0; }
 .body { overflow-wrap: anywhere; }
 .body > :first-child { margin-top: 0; } .body > :last-child { margin-bottom: 0; }
@@ -93,7 +97,7 @@ h2#title { margin: 0; font-size: 16px; line-height: 1.35; overflow: hidden; text
 .tools { display: flex; gap: 2px; margin-top: 4px; }
 .tools button { color: var(--soft); font-size: 13px; min-height: 36px; padding: 0 10px; }
 .tools button:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 7%, transparent); }
-.chip { display: inline-flex; vertical-align: bottom; align-items: center; gap: 6px; max-width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 4px 10px; font-size: 14px; margin: 0 6px 6px 0; }
+.chip { text-align: left; display: inline-flex; vertical-align: bottom; align-items: center; gap: 6px; max-width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 4px 10px; font-size: 14px; margin: 0 6px 6px 0; }
 .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip img { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; margin-left: -4px; }
 .chip svg { width: 18px; height: 18px; }

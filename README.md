@@ -11,6 +11,8 @@ HP -> GitHub Pages (UI) -> Tailscale Funnel (HTTPS) -> server di laptop -> LM St
 - `server/` server Node.js tanpa dependency npm: login, folder, chat, streaming.
 - `data/` database chat dan config. Hanya ada di laptop, tidak pernah masuk Git.
 
+Update: `git pull`, lalu jalankan `server\install.ps1` lagi. Stop sementara: `server\stop.ps1`.
+
 ## Pasang di laptop (Windows)
 
 Perlu Node.js 22.13+, LM Studio dengan minimal satu model, dan Tailscale.
@@ -23,9 +25,9 @@ Perlu Node.js 22.13+, LM Studio dengan minimal satu model, dan Tailscale.
 Config opsional ada di `data/config.json`, misalnya `{ "model": "nama-model", "contextTokens": 65536 }`.
 Default lengkap ada di bagian atas `server/server.mjs`.
 
-Lupa password: hentikan server, lalu jalankan
+Lupa password: jalankan `server\stop.ps1`, lalu jalankan
 `node -e "new (require('node:sqlite').DatabaseSync)('data/vion-chat.db').exec('DELETE FROM settings; DELETE FROM sessions')"`
-dan buka http://localhost:8787 lagi. Chat tidak ikut deleted.
+jalankan `server\install.ps1`, dan buka http://localhost:8787. Chat tidak ikut deleted.
 
 ## Test
 

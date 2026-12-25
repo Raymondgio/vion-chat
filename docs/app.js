@@ -282,6 +282,19 @@ function messageNode(message, last) {
   if (last && !chat.running) tool('Retry', () => send({ from: message.id }));
   return el('article', { className: 'msg assistant' }, ...answerParts({ text: message.content, think: message.think, error: message.error }), tools);
 }
+// Starting points for daily use. The first two also open the file picker.
+const STARTERS = [
+  ['Review dokumen', 'Tolong review dokumen ini. Sebutkan poin utama, yang kurang jelas, dan saran perbaikan.', true],
+  ['Assess gambar', 'Tolong assess gambar ini. Jelaskan apa yang terlihat, masalahnya, dan saran kamu.', true],
+  ['Rapikan tulisan', 'Tolong rapikan tulisan ini supaya jelas dan singkat:\n\n', false],
+];
+const starters = () => el('div', { className: 'starters' }, ...STARTERS.map(([textContent, prompt, pick]) => el('button', {
+  type: 'button', textContent, onclick: () => {
+    $('input').value = prompt;
+    grow();
+    if (pick) $('picker').click(); else $('input').focus();
+  },
+})));
 function drawHeader() {
   const folder = library.folders.find((f) => f.id === chat.folderId);
   $('crumb').textContent = folder?.name || '';
@@ -296,7 +309,8 @@ function draw() {
     const folder = library.folders.find((f) => f.id === chat.folderId);
     nodes.push(el('div', { className: 'empty' },
       el('h3', { textContent: folder ? `Chat baru di ${folder.name}` : 'Mau bahas apa hari ini?' }),
-      el('p', { textContent: 'Model AI di laptop rumah yang menjawab. Tombol + untuk upload gambar, PDF, Word atau teks.' })));
+      el('p', { textContent: 'Model AI di laptop rumah yang menjawab. Tombol + untuk upload gambar, PDF, Word atau teks.' }),
+      starters()));
   }
   $('messages').replaceChildren(...nodes);
   drawButtons();
