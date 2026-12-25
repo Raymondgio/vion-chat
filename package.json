@@ -3,9 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.13" },
+  "engines": { "node": ">=22" },
   "scripts": {
-    "start": "node server/server.mjs",
     "test": "node --test"
   }
 }

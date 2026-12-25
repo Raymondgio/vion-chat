@@ -24,7 +24,7 @@ Perlu LM Studio dengan minimal satu model, dan Tailscale.
 4. GitHub: Settings > Pages > Deploy from a branch > `main`, folder `/docs`.
 
 Config opsional ada di `data/config.json`, misalnya `{ "model": "nama-model", "contextTokens": 65536 }`.
-Default lengkap ada di bagian atas `server/server.mjs`.
+Default lengkap ada di `server-rs/src/main.rs`.
 
 Ganti password: menu **⋮** di bawah sidebar (Account), lalu Ganti password.
 
