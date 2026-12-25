@@ -452,7 +452,7 @@ async function readBody(req) {
 // ---------- UI for the laptop itself (the phone loads the same files from GitHub Pages) ----------
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
-  '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml',
+  '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2',
 };
 function serveFile(pathname, res) {
   const file = path.join(DOCS, pathname === '/' ? 'index.html' : decodeURIComponent(pathname));

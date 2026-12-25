@@ -1,18 +1,19 @@
+@font-face { font-family: "Plus Jakarta Sans"; src: url(fonts/plus-jakarta-sans-latin-wght-normal.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
 :root {
   color-scheme: light dark;
-  --bg: #f3f6f4; --side: #e8eeea; --card: #ffffff; --ink: #16211d; --soft: #5a6a64;
-  --line: #d3ddd8; --accent: #0b6e5a; --on-accent: #ffffff; --mine: #d9ebe4; --danger: #b3372b; --ok: #1c9a6c;
+  --bg: #f7f8fc; --side: #eceff8; --card: #ffffff; --ink: #141a2e; --soft: #56607c;
+  --line: #d5dbeb; --accent: #2a49cf; --on-accent: #ffffff; --mine: #dfe6fd; --danger: #b4302b; --ok: #1a8f5f;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #111715; --side: #0c1110; --card: #1b2421; --ink: #e5ede9; --soft: #94a69f;
-    --line: #2b3733; --accent: #5cc9ab; --on-accent: #06231b; --mine: #1f3a32; --danger: #f08a7d; --ok: #4fd1a0;
+    --bg: #10131d; --side: #0b0e16; --card: #1a1f2e; --ink: #e6e9f5; --soft: #9aa4c0;
+    --line: #2b3247; --accent: #a3b4ff; --on-accent: #0d1638; --mine: #243058; --danger: #f39186; --ok: #58d3a0;
   }
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
-body { background: var(--bg); color: var(--ink); font: 16px/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; overscroll-behavior: none; }
+body { background: var(--bg); color: var(--ink); font: 16px/1.6 "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif; overscroll-behavior: none; }
 button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; border: 0; background: none; border-radius: 10px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

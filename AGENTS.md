@@ -17,6 +17,7 @@ Reply to the owner in Indonesian with English technical terms, short and simple.
 - No npm dependencies on the server and no build step for the UI. Libraries are files in `docs/vendor/`.
 - The model is picked in the app from what LM Studio offers; the choice is saved in `data/`.
 - Think is off by default (`reasoning_effort: "none"`): with it on, this model can spend 2000+ tokens before answering.
+- Look: "Jakarta Blue", chosen by the owner: cobalt accent, Plus Jakarta Sans only (`docs/fonts/`, OFL). Keep text contrast above 4.5:1.
 - Files are read in the browser: documents become text, images become JPEG up to 1600 px.
 
 ## Code map
