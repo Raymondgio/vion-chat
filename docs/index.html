@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://*.ts.net; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#f3f6f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111715" media="(prefers-color-scheme: dark)">
+<title>VION Chat</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3.5h7l4 4v13H7zM14 3.5v4h4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+</svg>
+
+<main id="login" hidden>
+  <form id="login-form">
+    <img src="icons/icon.svg" alt="" width="56" height="56">
+    <h1>VION Chat</h1>
+    <p id="login-hint">Masuk untuk chat dengan model AI di laptop rumah.</p>
+    <label for="username">Username</label>
+    <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="120" required>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <p id="login-error" class="error" role="alert"></p>
+    <button class="primary">Login</button>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <aside id="sidebar" aria-label="Folder dan chat">
+    <div class="brand"><img src="icons/icon.svg" alt="" width="26" height="26">VION Chat</div>
+    <button id="new-chat" class="new"><svg><use href="#i-plus"/></svg>New chat</button>
+    <input id="search" type="search" placeholder="Search chat" aria-label="Search chat">
+    <nav id="library"></nav>
+    <button id="model" class="model" title="Ganti model" aria-label="Ganti model"></button>
+    <div class="foot">
+      <span id="status" role="status"></span>
+      <button id="account" class="icon" aria-label="Account"><svg><use href="#i-more"/></svg></button>
+    </div>
+  </aside>
+  <div id="scrim"></div>
+
+  <section id="chat">
+    <header>
+      <button id="open-menu" class="icon" aria-label="Buka daftar chat"><svg><use href="#i-menu"/></svg></button>
+      <div class="where"><span id="crumb"></span><h2 id="title">New chat</h2></div>
+      <button id="chat-menu" class="icon" aria-label="Menu chat"><svg><use href="#i-more"/></svg></button>
+    </header>
+    <div id="scroll"><div id="messages"></div></div>
+    <form id="composer">
+      <p id="notice" class="error" role="alert"></p>
+      <div id="files"></div>
+      <div class="box">
+        <button type="button" id="attach" class="icon" aria-label="Upload gambar atau dokumen"><svg><use href="#i-plus"/></svg></button>
+        <textarea id="input" rows="1" placeholder="Ketik pesan..." aria-label="Pesan"></textarea>
+        <button type="button" id="think" class="think-toggle" aria-pressed="false" title="VION berpikir dulu: lebih teliti, tapi lebih lama">Think</button>
+        <button id="send" class="send" aria-label="Kirim"><svg><use href="#i-send"/></svg></button>
+      </div>
+      <input id="picker" type="file" multiple hidden accept="image/*,.pdf,.docx,.txt,.md,.csv,.json,.log">
+    </form>
+  </section>
+</div>
+
+<dialog id="dialog"><form method="dialog"></form></dialog>
+
+<script src="config.js"></script>
+<script src="vendor/marked.umd.js"></script>
+<script src="vendor/purify.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
