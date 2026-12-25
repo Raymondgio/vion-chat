@@ -11,9 +11,9 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref_name }} # this repo uses SHA-256, which checkout only handles by branch name
+      # actions/checkout cannot read a SHA-256 repository; a plain clone can.
+      - name: Get the code
+        run: git clone --depth 1 --branch ${{ github.ref_name }} ${{ github.server_url }}/${{ github.repository }} .
       - name: Build
         run: cargo build --release --locked --manifest-path server-rs/Cargo.toml
         env:
@@ -27,6 +27,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release view server || gh release create server --title "VION Chat server (Windows)" --notes "Built by GitHub Actions; installed by server/install.ps1."
           gh release upload server server-rs/target/release/vion-chat.exe --clobber
