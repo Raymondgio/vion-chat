@@ -18,7 +18,7 @@ Open raymondgio.github.io/vion-chat on a phone, log in, and chat with the AI mod
 - [x] Checked over the internet: login, streamed chat, wrong-password lock, other sites refused
 - [x] Real model: 30-page document in about 12 s, image about 1 s
 - [ ] Owner: log in and send one message from the phone on mobile data
-- [ ] Owner: change the password (see "Lupa password" in README)
+- [ ] Owner: change the password (Account menu)
 - [ ] Check that everything comes back after a laptop restart
 
 Turn the public address off: `tailscale funnel --https=443 off`
@@ -29,18 +29,18 @@ Turn the public address off: `tailscale funnel --https=443 off`
 - No web search.
 - On the laptop itself use http://localhost:8787; the github.io page works on other devices only.
 
-## Refine plan (proposed 2026-12-26, one item per session, in this order)
+## Refine plan (built 2026-12-26, waiting for the check on the laptop and the phone)
 
-| # | Item | Why | Done when |
-| --- | --- | --- | --- |
-| 1 | Change password in the Account menu | The first password was shared in a chat; today a change needs a manual reset | Old password is refused, other devices are logged out |
-| 2 | Restart test and daily backup of `data/vion-chat.db` | One disk failure loses every chat | After a restart the phone can chat; 7 daily copies exist outside `data/` |
-| 3 | Scanned PDFs: send pages as images | Main use is document review, and scans are refused today | A 5-page scan is read; clear page limit in the UI |
-| 4 | Notice when old messages no longer fit | The oldest messages are dropped silently when the context is full | The chat says from where the model still remembers |
-| 5 | Copy button on code blocks, download an answer as Word or Markdown | Reuse of review results | Works on the phone |
+| # | Item | State |
+| --- | --- | --- |
+| 1 | Change password in the Account menu | Built |
+| 2 | Daily backup to `%USERPROFILE%\\vion-chat-backup`, 7 copies | Built. Restart test deferred by the owner |
+| 3 | Scanned PDFs sent as page images, 10 pages per file | Built |
+| 4 | Line in the chat where the model stops remembering | Built |
+| 5 | Copy button on code, download an answer as Word or Markdown | Built |
 
 Small laptop settings, any time:
-- Turn off logging of chat contents in the LM Studio server log.
+- Done: logging of chat contents in the LM Studio server log is off.
 - Shorten how long the model stays in VRAM (about 9.6 GB, up to 1 hour after the last chat) if it gets in the way of other apps.
 
 Later, only if missed in daily use: web search, voice input.

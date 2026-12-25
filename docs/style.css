@@ -88,6 +88,11 @@ h2#title { margin: 0; font-size: 16px; line-height: 1.35; overflow: hidden; text
 .body h1 { font-size: 1.3em; }
 .body p, .body ul, .body ol { margin: 0 0 .8em; } .body ul, .body ol { padding-left: 1.4em; }
 .body pre { background: var(--side); border: 1px solid var(--line); border-radius: 10px; padding: 12px; overflow-x: auto; font-size: 14px; }
+.code { position: relative; margin-bottom: .8em; }
+.body .code pre { margin: 0; padding-top: 40px; }
+.code button { position: absolute; top: 4px; right: 4px; min-height: 32px; padding: 0 10px; font-size: 13px; color: var(--soft); }
+.code button:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.cut { margin: 0; border-top: 1px dashed var(--line); padding-top: 8px; color: var(--soft); font-size: 13px; text-align: center; }
 .body code { font-family: "Cascadia Code", Consolas, ui-monospace, monospace; font-size: .92em; }
 .body table { display: block; overflow-x: auto; border-collapse: collapse; margin-bottom: .8em; }
 .body th, .body td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }

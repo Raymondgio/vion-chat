@@ -43,11 +43,12 @@ const answered = async (id) => { await (await fetch(`${BASE}/api/chats/${id}/str
 const newChat = async (extra = {}) => (await api('POST', '/api/chats', { title: 'Tes', ...extra })).body.id;
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'vion-chat-'));
+const backups = path.join(data, 'backup');
 let child;
 test.before(async () => {
   await new Promise((r) => lm.listen(LM_PORT, '127.0.0.1', r));
   child = spawn(process.execPath, ['server/server.mjs'], {
-    env: { ...process.env, PORT, LM_URL: `http://127.0.0.1:${LM_PORT}/v1`, VION_CHAT_DATA: data }, stdio: ['ignore', 'pipe', 'inherit'],
+    env: { ...process.env, PORT, LM_URL: `http://127.0.0.1:${LM_PORT}/v1`, VION_CHAT_DATA: data, VION_CHAT_BACKUP: backups }, stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise((r) => child.stdout.once('data', r));
 });
@@ -105,6 +106,12 @@ test('images reach the model as images', async () => {
   await api('POST', `/api/chats/${id}/send`, { content: 'apa ini', files: [{ name: 'x.jpg', image, thumb: image }] });
   await answered(id);
   assert.equal(seen.at(-1).messages[1].content[0].image_url.url, image);
+  const scanned = await newChat();
+  await api('POST', `/api/chats/${scanned}/send`, { content: 'review', files: [{ name: 's.pdf', pages: [image, image], thumb: image }] });
+  await answered(scanned);
+  const parts = seen.at(-1).messages[1].content;
+  assert.deepEqual(parts.map((p) => p.type), ['image_url', 'image_url', 'text']);
+  assert.match(parts[2].text, /2 pages are attached as images/);
   assert.equal((await api('POST', `/api/chats/${id}/send`, { content: 'x', files: [{ name: 'x', image: 'https://evil.example/a.jpg', thumb: image }] })).status, 400);
 });
 
@@ -165,6 +172,46 @@ test('five wrong passwords lock that address only', async () => {
   assert.equal((await guess('2.2.2.2', 'kata-sandi-panjang')).status, 200);
   assert.equal((await guess('4.4.4.4', 'kata-sandi-panjang', 'orang-lain')).status, 401);
   assert.equal((await guess('1.1.1.1, 3.3.3.3', 'kata-sandi-panjang')).status, 200, 'a forged first entry is ignored');
+});
+
+test('scanned pages reach the model as images, ten at most', async () => {
+  await api('POST', '/api/model', { id: 'kecil' });
+  const image = 'data:image/jpeg;base64,AAAA';
+  const scan = (count) => ({ content: 'review', files: [{ name: 'scan.pdf', pages: Array(count).fill(image), thumb: image }] });
+  const id = await newChat();
+  assert.match((await api('POST', `/api/chats/${id}/send`, scan(2))).body.error, /tidak bisa membaca gambar/);
+  assert.equal((await api('POST', `/api/chats/${id}/send`, scan(11))).status, 400);
+});
+
+test('the chat says from where the model still remembers', async () => {
+  const id = await newChat();
+  const ask = async (content) => { await api('POST', `/api/chats/${id}/send`, { content }); await answered(id); };
+  await ask('a'.repeat(7000));
+  assert.equal((await api('GET', `/api/chats/${id}`)).body.remembersFrom, null);
+  await ask('b'.repeat(7000));
+  const { messages, remembersFrom } = (await api('GET', `/api/chats/${id}`)).body;
+  assert.equal(remembersFrom, messages[2].id);
+});
+
+test('a copy of the database is saved every day', () => {
+  const copies = fs.readdirSync(backups);
+  assert.equal(copies.length, 1);
+  assert.match(copies[0], /^vion-chat-\d{4}-\d\d-\d\d\.db$/);
+});
+
+test('the password can be changed; old sessions and the old password stop working', async () => {
+  const change = (current, password) => api('POST', '/api/password', { current, password }, { 'x-forwarded-for': '5.5.5.5' });
+  const before = token;
+  assert.equal((await change('salah', 'sandi-baru-panjang')).status, 400);
+  assert.equal((await change('kata-sandi-panjang', 'pendek')).status, 400);
+  token = (await change('kata-sandi-panjang', 'sandi-baru-panjang')).body.token;
+  assert.equal((await api('GET', '/api/library')).status, 200);
+  assert.equal((await api('GET', '/api/library', undefined, { authorization: `Bearer ${before}` })).status, 401);
+  const login = (password, ip) => api('POST', '/api/login', { username: 'budi', password }, { 'x-forwarded-for': ip });
+  assert.equal((await login('kata-sandi-panjang', '6.6.6.6')).status, 401);
+  assert.equal((await login('sandi-baru-panjang', '6.6.6.6')).status, 200);
+  const results = await Promise.all(Array.from({ length: 7 }, () => change('salah', 'sandi-lain-panjang')));
+  assert.ok(results.some((r) => r.status === 429), 'guessing the current password is limited too');
 });
 
 test('logout of all devices ends every session', async () => {

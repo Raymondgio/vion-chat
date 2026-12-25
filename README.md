@@ -25,6 +25,13 @@ Perlu Node.js 22.13+, LM Studio dengan minimal satu model, dan Tailscale.
 Config opsional ada di `data/config.json`, misalnya `{ "model": "nama-model", "contextTokens": 65536 }`.
 Default lengkap ada di bagian atas `server/server.mjs`.
 
+Ganti password: menu **⋮** di bawah sidebar (Account), lalu Ganti password.
+
+Backup: setiap hari database chat dicopy ke `%USERPROFILE%\vion-chat-backup` (7 copy terakhir). Folder lain,
+misalnya di disk kedua, bisa diisi di `data/config.json` sebagai `"backupDir"`. Restore: `server\stop.ps1`,
+delete `vion-chat.db-wal` dan `vion-chat.db-shm` di `data/`, copy satu file backup menjadi `data/vion-chat.db`,
+lalu `server\install.ps1`.
+
 Lupa password: jalankan `server\stop.ps1`, lalu jalankan
 `node -e "new (require('node:sqlite').DatabaseSync)('data/vion-chat.db').exec('DELETE FROM settings; DELETE FROM sessions')"`
 jalankan `server\install.ps1`, dan buka http://localhost:8787. Chat tidak ikut deleted.

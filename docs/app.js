@@ -1,4 +1,6 @@
 // VION Chat UI. The same files run on GitHub Pages (phone) and on http://localhost (laptop).
+import { docx } from './export.js';
+
 const $ = (id) => document.getElementById(id);
 const local = ['localhost', '127.0.0.1'].includes(location.hostname);
 const API = local ? '' : (window.VION_API || '').replace(/\/$/, '');
@@ -219,9 +221,34 @@ $('model').onclick = attempt(async () => {
   await call('POST', '/api/model', { id });
   await checkStatus();
 });
+async function changePassword() {
+  const field = (autocomplete) => el('input', { type: 'password', autocomplete, required: true, maxLength: 200 });
+  const current = field('current-password');
+  const next = field('new-password');
+  const again = field('new-password');
+  const error = el('p', { className: 'error', role: 'alert' });
+  // The dialog opens again with the reason until it works or is cancelled.
+  while (await dialog(heading('Ganti password'),
+    el('label', {}, 'Password lama', current), el('label', {}, 'Password baru (minimal 12 karakter)', next),
+    el('label', {}, 'Ulangi password baru', again), error, actions('Simpan'))) {
+    try {
+      if (next.value !== again.value) throw new Error('Password baru tidak sama.');
+      const { token } = await call('POST', '/api/password', { current: current.value, password: next.value });
+      localStorage.setItem(TOKEN, token);
+      await dialog(heading('Password sudah diganti'),
+        el('p', { textContent: 'Device lain sudah logout. Login lagi di sana dengan password baru.' }),
+        el('div', { className: 'act' }, el('button', { value: 'ok', textContent: 'OK', className: 'primary' })));
+      return;
+    } catch (err) {
+      if (!localStorage.getItem(TOKEN)) return;
+      error.textContent = err.message;
+    }
+  }
+}
 $('account').onclick = attempt(async () => {
-  const choice = await menu('Account', [['one', 'Logout di device ini'], ['all', 'Logout semua device', true]]);
+  const choice = await menu('Account', [['password', 'Ganti password'], ['one', 'Logout di device ini'], ['all', 'Logout semua device', true]]);
   if (!choice) return;
+  if (choice === 'password') return changePassword();
   await call('POST', '/api/logout', { all: choice === 'all' });
   localStorage.removeItem(TOKEN);
   showLogin();
@@ -244,7 +271,31 @@ function markdown(text) {
   const body = el('div', { className: 'body' });
   body.innerHTML = DOMPurify.sanitize(marked.parse(text, { breaks: true }), { FORBID_TAGS: ['style', 'form', 'input', 'img'], FORBID_ATTR: ['style'] });
   body.querySelectorAll('a').forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+  body.querySelectorAll('pre').forEach((pre) => {
+    const code = pre.textContent;
+    const box = el('div', { className: 'code' });
+    pre.replaceWith(box);
+    box.append(el('button', { type: 'button', textContent: 'Copy', ariaLabel: 'Copy kode', onclick: (e) => copy(code, e.target) }), pre);
+  });
   return body;
+}
+async function copy(text, button) {
+  await navigator.clipboard.writeText(text);
+  button.textContent = 'Copied';
+  setTimeout(() => { button.textContent = 'Copy'; }, 2000);
+}
+
+// Saves one answer as a file on this device.
+async function download(text) {
+  const kind = await menu('Download jawaban', [['docx', 'Word (.docx)'], ['md', 'Markdown (.md)']]);
+  if (!kind) return;
+  const body = el('div');
+  body.innerHTML = DOMPurify.sanitize(marked.parse(text, { breaks: true }), { FORBID_TAGS: ['style', 'form', 'input', 'img'], FORBID_ATTR: ['style'] });
+  const blob = kind === 'docx' ? docx(body) : new Blob([text], { type: 'text/markdown' });
+  const fileName = chat.title.replace(/\.(pdf|docx|txt|md|csv|json|log|jpe?g|png)$/i, '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').trim() || 'jawaban';
+  const link = el('a', { href: URL.createObjectURL(blob), download: `${fileName}.${kind}` });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 const fileChip = (label, onRemove, thumb) => el('span', { className: 'chip' },
   thumb ? el('img', { src: thumb, alt: '' }) : icon('file'), el('span', { textContent: label }),
@@ -267,7 +318,8 @@ function messageNode(message, last) {
   const tools = el('div', { className: 'tools' });
   const tool = (label, onclick) => tools.append(el('button', { type: 'button', textContent: label, onclick }));
   const { text } = splitThink({ text: message.content, think: '' });
-  if (text) tool('Copy', async (e) => { await navigator.clipboard.writeText(text); e.target.textContent = 'Copied'; });
+  if (text) tool('Copy', (e) => copy(text, e.target));
+  if (text && message.role === 'assistant') tool('Download', attempt(() => download(text)));
   if (message.role === 'user') {
     if (!chat.running) tool('Edit', () => {
       editing = message.id;
@@ -304,6 +356,11 @@ function drawHeader() {
 function draw() {
   drawHeader();
   const nodes = chat.messages.map((m, i) => messageNode(m, i === chat.messages.length - 1));
+  const cut = chat.messages.findIndex((m) => m.id === chat.remembersFrom);
+  if (cut > 0) {
+    nodes.splice(cut, 0, el('p', { className: 'cut', role: 'note',
+      textContent: 'Chat sudah panjang: pesan di atas garis ini tidak dibaca lagi oleh model. Ulangi poin penting, atau mulai chat baru.' }));
+  }
   if (answer) nodes.push(el('article', { id: 'live', className: 'msg assistant' }, ...answerParts(answer, answer)));
   if (!nodes.length) {
     const folder = library.folders.find((f) => f.id === chat.folderId);
@@ -455,10 +512,38 @@ $('input').onkeydown = (event) => {
 };
 
 // ---------- files: read on this device; only the text or a smaller image is sent ----------
+const SCAN_PAGES = 10;
+function shrink(source, width, height, longest, quality) {
+  const scale = Math.min(1, longest / Math.max(width, height));
+  const canvas = el('canvas', { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) });
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#fff'; // transparent screenshots would turn black in JPEG
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(source, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', quality);
+}
+// A scanned PDF has no text inside, so its pages are sent as pictures.
+async function scanPages(file, pdf) {
+  const pages = [];
+  let thumb = '';
+  for (let n = 1; n <= Math.min(pdf.numPages, SCAN_PAGES); n++) {
+    const page = await pdf.getPage(n);
+    const size = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: 1600 / Math.max(size.width, size.height) });
+    const canvas = el('canvas', { width: Math.round(viewport.width), height: Math.round(viewport.height) });
+    await page.render({ canvas, viewport }).promise;
+    pages.push(shrink(canvas, canvas.width, canvas.height, 1600, 0.8));
+    thumb ||= shrink(canvas, canvas.width, canvas.height, 320, 0.75);
+    canvas.width = canvas.height = 0; // frees the memory on a phone right away
+  }
+  const count = pdf.numPages > SCAN_PAGES ? `halaman 1-${SCAN_PAGES} dari ${pdf.numPages}` : `${pdf.numPages} halaman`;
+  if (pdf.numPages > SCAN_PAGES) $('notice').textContent = `PDF scan dibatasi ${SCAN_PAGES} halaman. Sisanya kirim sebagai file terpisah.`;
+  return { name: `${file.name.slice(0, 80)} (scan, ${count})`, pages, thumb };
+}
 async function readPdf(file) {
   const pdfjs = await import('./vendor/pdf.min.mjs');
   pdfjs.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs', import.meta.url).href;
-  const task = pdfjs.getDocument({ data: await file.arrayBuffer() });
+  const task = pdfjs.getDocument({ data: await file.arrayBuffer(), wasmUrl: new URL('./vendor/wasm/', import.meta.url).href });
   try {
     const pdf = await task.promise;
     const pages = [];
@@ -466,7 +551,10 @@ async function readPdf(file) {
       const { items } = await (await pdf.getPage(n)).getTextContent();
       pages.push(`[Page ${n}]\n${items.map((i) => i.str + (i.hasEOL ? '\n' : '')).join('')}`);
     }
-    return pages.join('\n\n').replace(/\[Page \d+\]\s*/g, '').trim() ? pages.join('\n\n') : '';
+    // Scans can carry a few stray characters, so a handful per page does not count as text.
+    const found = pages.join('').replace(/\[Page \d+\]|\s/g, '').length;
+    if (found < 20 * pdf.numPages) return await scanPages(file, pdf);
+    return { name: file.name.slice(0, 120), text: pages.join('\n\n') };
   } finally { await task.destroy(); }
 }
 async function readDocx(file) {
@@ -477,15 +565,7 @@ async function readDocx(file) {
 }
 async function readImage(file) {
   const bitmap = await createImageBitmap(file);
-  const scaled = (longest, quality) => {
-    const scale = Math.min(1, longest / Math.max(bitmap.width, bitmap.height));
-    const canvas = el('canvas', { width: Math.max(1, Math.round(bitmap.width * scale)), height: Math.max(1, Math.round(bitmap.height * scale)) });
-    const context = canvas.getContext('2d');
-    context.fillStyle = '#fff'; // transparent screenshots would turn black in JPEG
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', quality);
-  };
+  const scaled = (longest, quality) => shrink(bitmap, bitmap.width, bitmap.height, longest, quality);
   return { name: file.name.slice(0, 120), image: scaled(1600, 0.85), thumb: scaled(320, 0.75) };
 }
 async function readFile(file) {
@@ -497,9 +577,11 @@ async function readFile(file) {
   if (kind === 'doc') throw new Error(`${file.name}: simpan dulu sebagai .docx.`);
   if (!['pdf', 'docx', 'txt', 'md', 'csv', 'json', 'log'].includes(kind)) throw new Error(`${file.name}: format belum didukung.`);
   let text;
-  try { text = kind === 'pdf' ? await readPdf(file) : kind === 'docx' ? await readDocx(file) : await file.text(); }
-  catch (err) { console.error(err); throw new Error(`${file.name} tidak bisa dibaca.`); }
-  if (!text.trim()) throw new Error(`${file.name} tidak berisi teks. PDF hasil scan belum didukung.`);
+  try {
+    if (kind === 'pdf') return await readPdf(file);
+    text = kind === 'docx' ? await readDocx(file) : await file.text();
+  } catch (err) { console.error(err); throw new Error(`${file.name} tidak bisa dibaca.`); }
+  if (!text.trim()) throw new Error(`${file.name} tidak berisi teks.`);
   return { name: file.name.slice(0, 120), text };
 }
 async function addFiles(list) {

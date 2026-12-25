@@ -2,6 +2,7 @@
 // No npm dependencies. Listens on 127.0.0.1 only; Tailscale Funnel publishes it.
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
@@ -23,10 +24,12 @@ const CONFIG = {
   contextTokens: 65536, // upper limit; a model with less room uses its own
   answerTokens: 8192,
   thinkTokens: 16384, // answer limit when Think is on: reasoning counts too
+  backupDir: path.join(os.homedir(), 'vion-chat-backup'), // one copy of the database per day
   ...readJson(path.join(DATA, 'config.json')),
 };
 if (process.env.PORT) CONFIG.port = Number(process.env.PORT);
 if (process.env.LM_URL) CONFIG.lmUrl = process.env.LM_URL;
+if (process.env.VION_CHAT_BACKUP) CONFIG.backupDir = process.env.VION_CHAT_BACKUP;
 
 function readJson(file) {
   if (!fs.existsSync(file)) return {};
@@ -62,6 +65,24 @@ const one = (sql, ...args) => db.prepare(sql).get(...args);
 const all = (sql, ...args) => db.prepare(sql).all(...args);
 const run = (sql, ...args) => db.prepare(sql).run(...args);
 
+// ---------- daily backup ----------
+const BACKUPS = 7;
+function backup() {
+  try {
+    const day = new Date().toLocaleDateString('sv'); // YYYY-MM-DD, local time
+    const file = path.join(CONFIG.backupDir, `vion-chat-${day}.db`);
+    if (fs.existsSync(file)) return;
+    fs.mkdirSync(CONFIG.backupDir, { recursive: true });
+    fs.rmSync(`${file}.tmp`, { force: true });
+    run('VACUUM INTO ?', `${file}.tmp`);
+    fs.renameSync(`${file}.tmp`, file); // a half-written copy never counts as today's backup
+    const copies = fs.readdirSync(CONFIG.backupDir).filter((f) => /^vion-chat-\d{4}-\d\d-\d\d\.db$/.test(f)).sort();
+    for (const old of copies.slice(0, -BACKUPS)) fs.rmSync(path.join(CONFIG.backupDir, old));
+  } catch (err) {
+    console.error(new Date().toISOString(), 'backup failed:', err.message);
+  }
+}
+
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
@@ -71,11 +92,15 @@ const SESSION_DAYS = 90;
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const hasPassword = () => Boolean(one("SELECT 1 FROM settings WHERE key = 'password'"));
 
-async function saveLogin(username, password) {
-  username = name(username, 'Username');
+function checkNewPassword(password) {
   if (typeof password !== 'string' || password.length < 12 || password.length > 200) {
     throw new HttpError(400, 'Password minimal 12 karakter.');
   }
+}
+
+async function saveLogin(username, password) {
+  username = name(username, 'Username');
+  checkNewPassword(password);
   const salt = crypto.randomBytes(16);
   const key = await scrypt(password, salt, 32);
   run("INSERT OR REPLACE INTO settings VALUES ('password', ?)", `${salt.toString('hex')}:${key.toString('hex')}`);
@@ -83,13 +108,16 @@ async function saveLogin(username, password) {
   run('DELETE FROM sessions');
 }
 
-async function checkLogin(username, password) {
+async function checkPassword(password) {
   const row = one("SELECT value FROM settings WHERE key = 'password'");
   if (!row || typeof password !== 'string' || password.length > 200) return false;
   const [salt, key] = row.value.split(':').map((h) => Buffer.from(h, 'hex'));
-  const passwordOk = crypto.timingSafeEqual(await scrypt(password, salt, 32), key);
-  const expected = one("SELECT value FROM settings WHERE key = 'username'").value;
-  return passwordOk && String(username).trim().toLowerCase() === expected.toLowerCase();
+  return crypto.timingSafeEqual(await scrypt(password, salt, 32), key);
+}
+const username = () => one("SELECT value FROM settings WHERE key = 'username'")?.value;
+
+async function checkLogin(user, password) {
+  return await checkPassword(password) && String(user).trim().toLowerCase() === username().toLowerCase();
 }
 
 function newSession() {
@@ -122,6 +150,16 @@ function checkLoginLimit(ip) {
     throw new HttpError(429, 'Terlalu banyak percobaan. Coba lagi 15 menit lagi.');
   }
 }
+// Runs a password check as one counted attempt, before the slow hashing, so parallel guesses are limited too.
+async function limited(req, check) {
+  const ip = clientIp(req);
+  checkLoginLimit(ip);
+  const attempt = { ip, at: Date.now() };
+  failures.push(attempt);
+  if (!await check()) return false;
+  failures = failures.filter((f) => f !== attempt);
+  return true;
+}
 // First-time setup is only possible from a browser on the laptop itself.
 const isLocal = (req) => !req.headers['x-forwarded-for'] && LOCAL_HOSTS.has(req.headers.host);
 
@@ -147,41 +185,55 @@ const tokens = (text) => Math.ceil(text.length / 3);
 
 const IMAGE_TOKENS = 2000;
 
+const pictures = (file) => file.pages || (file.image ? [file.image] : []);
+
 // What the model receives for one message: documents and text together, images as separate parts.
 function modelMessage(message, canSee) {
   const files = JSON.parse(message.files);
-  const documents = files.filter((f) => !f.image).map((f) => `<document name="${f.name}">\n${f.text}\n</document>`);
-  const words = [...documents, message.content].join('\n\n');
-  const images = canSee ? files.filter((f) => f.image) : [];
+  const documents = files.filter((f) => f.text !== undefined).map((f) => `<document name="${f.name}">\n${f.text}\n</document>`);
+  const scans = canSee ? files.filter((f) => f.pages).map((f) =>
+    `<document name="${f.name}">\nScanned document: its ${f.pages.length} pages are attached as images, in order.\n</document>`) : [];
+  const words = [...documents, ...scans, message.content].join('\n\n');
+  const images = canSee ? files.flatMap(pictures) : [];
   return {
     size: tokens(words) + images.length * IMAGE_TOKENS + 8,
     message: {
       role: message.role,
       content: images.length
-        ? [...images.map((f) => ({ type: 'image_url', image_url: { url: f.image } })), { type: 'text', text: words }]
+        ? [...images.map((url) => ({ type: 'image_url', image_url: { url } })), { type: 'text', text: words }]
         : words,
     },
   };
 }
 
-function buildPrompt(chat, limit, model) {
+// The newest messages that fit in the model's context. `from` is the id of the oldest one that
+// still fits, or null when the model sees the whole chat.
+function history(chat, limit, model) {
   const folder = chat.folder_id && one('SELECT instructions FROM folders WHERE id = ?', chat.folder_id);
   const system = 'You are VION Chat, a helpful assistant. Reply in the language the user writes in.'
     + ' Format with Markdown. Write formulas as plain text (x² + 1/2), never as LaTeX.'
     + (folder?.instructions ? `\n\nInstructions for this folder:\n${folder.instructions}` : '');
   let room = model.context - limit - tokens(system);
   const picked = [];
-  const history = all('SELECT * FROM messages WHERE chat_id = ? ORDER BY id DESC', chat.id);
-  for (const message of history) {
-    if (message.role === 'assistant' && !message.content) continue;
-    const part = modelMessage(message, model.images);
+  let dropped = false;
+  const rows = all('SELECT * FROM messages WHERE chat_id = ? ORDER BY id DESC', chat.id);
+  for (const row of rows) {
+    if (row.role === 'assistant' && !row.content) continue;
+    const part = modelMessage(row, model.images);
     room -= part.size;
-    if (room < 0) break;
-    picked.unshift(part.message);
+    if (room < 0) { dropped = true; break; }
+    picked.unshift({ id: row.id, message: part.message });
   }
-  if (!picked.length) throw new HttpError(413, 'Pesan atau file terlalu panjang untuk model ini. Coba bagi menjadi beberapa bagian.');
-  while (picked[0].role === 'assistant') picked.shift();
-  return [{ role: 'system', content: system }, ...picked];
+  while (picked[0]?.message.role === 'assistant') picked.shift();
+  return { system, messages: picked.map((p) => p.message), from: dropped ? picked[0]?.id ?? null : null };
+}
+
+const answerLimit = (think, model) => Math.min(think ? CONFIG.thinkTokens : CONFIG.answerTokens, Math.floor(model.context / 2));
+
+function buildPrompt(chat, limit, model) {
+  const { system, messages } = history(chat, limit, model);
+  if (!messages.length) throw new HttpError(413, 'Pesan atau file terlalu panjang untuk model ini. Coba bagi menjadi beberapa bagian.');
+  return [{ role: 'system', content: system }, ...messages];
 }
 
 function lmHeaders() {
@@ -267,11 +319,18 @@ function getChat(id) {
   if (!chat) throw new HttpError(404, 'Chat tidak ditemukan.');
   return chat;
 }
+const SCAN_PAGES = 10;
 function readFiles(value) {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > 10) throw new HttpError(400, 'Maksimal 10 file per pesan.');
   return value.map((f) => {
     const label = name(f?.name, 'Nama file').replace(/["<>\r\n]/g, '_');
+    if (f.pages !== undefined) {
+      if (!Array.isArray(f.pages) || !f.pages.length || f.pages.length > SCAN_PAGES) {
+        throw new HttpError(400, `Maksimal ${SCAN_PAGES} halaman scan per file.`);
+      }
+      return { name: label, pages: f.pages.map((page) => jpeg(page, 2_000_000)), thumb: jpeg(f.thumb, 100_000) };
+    }
     if (f.image === undefined) return { name: label, text: text(f.text, 1_000_000, 'Isi dokumen') };
     return { name: label, image: jpeg(f.image, 2_000_000), thumb: jpeg(f.thumb, 100_000) };
   });
@@ -294,18 +353,25 @@ const routes = {
   } },
 
   'POST /api/login': { open: true, async handle(req, body) {
-    const ip = clientIp(req);
-    checkLoginLimit(ip);
-    const attempt = { ip, at: Date.now() };
-    failures.push(attempt); // counted before the slow check, so parallel guesses are limited too
-    if (!await checkLogin(body.username, body.password)) throw new HttpError(401, 'Username atau password salah.');
-    failures = failures.filter((f) => f !== attempt);
+    if (!await limited(req, () => checkLogin(body.username, body.password))) {
+      throw new HttpError(401, 'Username atau password salah.');
+    }
     return { token: newSession() };
   } },
 
   'POST /api/logout': { handle(req, body, params, session) {
     if (body.all) run('DELETE FROM sessions');
     else run('DELETE FROM sessions WHERE hash = ?', session);
+  } },
+
+  // Changing the password logs out every device; this one gets a new session.
+  'POST /api/password': { async handle(req, body) {
+    checkNewPassword(body.password);
+    // Not 401: that would log this device out for a typo.
+    if (!await limited(req, () => checkPassword(body.current))) throw new HttpError(400, 'Password lama salah.');
+    if (body.password === body.current) throw new HttpError(400, 'Password baru harus beda dari yang lama.');
+    await saveLogin(username(), body.password);
+    return { token: newSession() };
   } },
 
   'GET /api/status': { async handle() {
@@ -353,7 +419,9 @@ const routes = {
     const chat = getChat(id);
     const messages = all('SELECT id, role, content, think, files, error FROM messages WHERE chat_id = ? ORDER BY id', id)
       .map((m) => ({ ...m, files: JSON.parse(m.files).map(({ name: label, thumb }) => ({ name: label, thumb })) }));
-    return { id, title: chat.title, folderId: chat.folder_id, messages, running: running.has(id) };
+    const model = currentModel();
+    const { from } = history(chat, answerLimit(false, model), model);
+    return { id, title: chat.title, folderId: chat.folder_id, messages, running: running.has(id), remembersFrom: from };
   } },
 
   'PATCH /api/chats/:id': { handle(req, body, { id }) {
@@ -377,10 +445,10 @@ const routes = {
     const think = body.think === true;
     const model = currentModel();
     // A small model keeps at least half of its room for the question.
-    if (!model.images && files.some((f) => f.image)) {
+    if (!model.images && files.some((f) => pictures(f).length)) {
       throw new HttpError(400, 'Model yang dipilih tidak bisa membaca gambar. Ganti model dulu.');
     }
-    const limit = Math.min(think ? CONFIG.thinkTokens : CONFIG.answerTokens, Math.floor(model.context / 2));
+    const limit = answerLimit(think, model);
     let prompt;
     db.exec('BEGIN');
     try {
@@ -451,7 +519,7 @@ async function readBody(req) {
 
 // ---------- UI for the laptop itself (the phone loads the same files from GitHub Pages) ----------
 const TYPES = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css',
   '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2',
 };
 function serveFile(pathname, res) {
@@ -509,5 +577,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(CONFIG.port, '127.0.0.1', () => {
+  backup();
+  setInterval(backup, 36e5).unref();
   console.log(`VION Chat: http://localhost:${CONFIG.port}${hasPassword() ? '' : ' (buka untuk membuat password)'}`);
 });

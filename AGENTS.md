@@ -18,11 +18,13 @@ Reply to the owner in Indonesian with English technical terms, short and simple.
 - The model is picked in the app from what LM Studio offers; the choice is saved in `data/`.
 - Think is off by default (`reasoning_effort: "none"`): with it on, this model can spend 2000+ tokens before answering.
 - Look: "Jakarta Blue", chosen by the owner: cobalt accent, Plus Jakarta Sans only (`docs/fonts/`, OFL). Keep text contrast above 4.5:1.
-- Files are read in the browser: documents become text, images become JPEG up to 1600 px.
+- Files are read in the browser: documents become text, images become JPEG up to 1600 px, and a scanned PDF
+  becomes up to 10 page images.
 
 ## Code map
 - `server/server.mjs`: everything on the server. Routes are in one `routes` table.
 - `docs/app.js`: the whole UI. `docs/style.css`: colors are variables at the top, light and dark.
+- `docs/export.js`: makes the .docx download, no library.
 - `docs/config.js`: public server address, written by `server/publish.ps1`.
 - `test/server.test.mjs`: server tests with a fake LM Studio.
 
