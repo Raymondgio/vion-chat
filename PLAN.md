@@ -29,7 +29,19 @@ Turn the public address off: `tailscale funnel --https=443 off`
 - No web search.
 - On the laptop itself use http://localhost:8787; the github.io page works on other devices only.
 
-## Ideas, not agreed yet
-- Read scanned PDFs by sending their pages as images
-- Web search
-- Backup of `data/vion-chat.db`
+## Refine plan (proposed 2026-12-26, one item per session, in this order)
+
+| # | Item | Why | Done when |
+| --- | --- | --- | --- |
+| 1 | Change password in the Account menu | The first password was shared in a chat; today a change needs a manual reset | Old password is refused, other devices are logged out |
+| 2 | Restart test and daily backup of `data/vion-chat.db` | One disk failure loses every chat | After a restart the phone can chat; 7 daily copies exist outside `data/` |
+| 3 | Scanned PDFs: send pages as images | Main use is document review, and scans are refused today | A 5-page scan is read; clear page limit in the UI |
+| 4 | Notice when old messages no longer fit | The oldest messages are dropped silently when the context is full | The chat says from where the model still remembers |
+| 5 | Copy button on code blocks, download an answer as Word or Markdown | Reuse of review results | Works on the phone |
+
+Later, only if missed in daily use: web search, voice input.
+
+## Working on this repo
+- One agent at a time. Start with `git pull`, end with commit and push.
+- Pushing to `main` publishes `docs/` to the live site within minutes. Test on http://localhost:8787 first.
+- After a change in `server/`, run `server\install.ps1` to restart it. A change in `docs/` needs no restart.
