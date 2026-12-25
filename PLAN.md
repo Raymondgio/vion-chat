@@ -12,18 +12,22 @@ Open raymondgio.github.io/vion-chat on a phone, log in, and chat with the AI mod
 - [x] Model picker (every chat model in LM Studio)
 - [x] Tests: server tests, browser check on phone and desktop sizes with a fake model
 
-## To go live
-- [x] Real Qwen model checked in LM Studio: text and images work, about 90 tokens per second
-- [x] Installed in C:\vion-chat, starts at Windows login; login created; Tailscale signed in
+## Live since 2026-12-26
+- [x] Installed in C:\vion-chat, starts at Windows login; login created
+- [x] Public address on (Tailscale Funnel, port 8787 only); GitHub Pages serves `/docs`
+- [x] Checked over the internet: login, streamed chat, wrong-password lock, other sites refused
 - [x] Real model: 30-page document in about 12 s, image about 1 s
-- [ ] Run `server/publish.ps1`
-- [ ] Owner: turn on GitHub Pages (`main`, `/docs`)
-- [ ] Test from the phone on mobile data
+- [ ] Owner: log in and send one message from the phone on mobile data
+- [ ] Owner: change the password (see "Lupa password" in README)
+- [ ] Check that everything comes back after a laptop restart
+
+Turn the public address off: `tailscale funnel --https=443 off`
 
 ## Limits
 - The laptop must be on, online and logged in to Windows.
 - Scanned PDFs (images only) are not read. Upload a photo or screenshot of the page instead.
 - No web search.
+- On the laptop itself use http://localhost:8787; the github.io page works on other devices only.
 
 ## Ideas, not agreed yet
 - Read scanned PDFs by sending their pages as images
