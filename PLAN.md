@@ -34,7 +34,7 @@ Turn the public address off: `tailscale funnel --https=443 off`
 | # | Item | State |
 | --- | --- | --- |
 | 1 | Change password in the Account menu | Built |
-| 2 | Daily backup to `%USERPROFILE%\\vion-chat-backup`, 7 copies | Built. Restart test deferred by the owner |
+| 2 | Daily backup to `%USERPROFILE%\vion-chat-backup`, 7 copies | Built. Restart test deferred by the owner |
 | 3 | Scanned PDFs sent as page images, 10 pages per file | Built |
 | 4 | Line in the chat where the model stops remembering | Built |
 | 5 | Copy button on code, download an answer as Word or Markdown | Built |
