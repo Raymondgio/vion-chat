@@ -39,6 +39,10 @@ Turn the public address off: `tailscale funnel --https=443 off`
 | 4 | Notice when old messages no longer fit | The oldest messages are dropped silently when the context is full | The chat says from where the model still remembers |
 | 5 | Copy button on code blocks, download an answer as Word or Markdown | Reuse of review results | Works on the phone |
 
+Small laptop settings, any time:
+- Turn off logging of chat contents in the LM Studio server log.
+- Shorten how long the model stays in VRAM (about 9.6 GB, up to 1 hour after the last chat) if it gets in the way of other apps.
+
 Later, only if missed in daily use: web search, voice input.
 
 ## Working on this repo
