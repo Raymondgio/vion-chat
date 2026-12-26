@@ -3,7 +3,7 @@
 Read `PLAN.md` for status and next steps, `README.md` for setup.
 
 ## What it is
-A single-user web chat, used daily from a phone, to a model running in LM Studio on the owner's Windows laptop.
+A small web chat (one owner, extra accounts possible), used daily from a phone, to a model running in LM Studio on the owner's Windows laptop.
 The model is Qwen for now but may change, so the app is named VION Chat and never names a model in its texts.
 It is a separate project from the owner's older VION repo.
 Main use: upload images and documents for review or assessment. UX reference: Claude and ChatGPT.
@@ -24,7 +24,7 @@ Reply to the owner in Indonesian with English technical terms, short and simple.
   becomes up to 10 page images.
 
 ## Code map
-- `server-rs/src/`: `http.rs` routes and login, `model.rs` LM Studio and context, `db.rs` SQLite and backup.
+- `server-rs/src/`: `http.rs` routes and login, `model.rs` LM Studio and context, `db.rs` SQLite and backup, `skills.rs` skills and how one is picked.
 - `ui-rs/src/`: `lib.rs` the whole UI, `files.rs` attachments, `markdown.rs`, `docx.rs` (read and write), `dom.rs`.
 - `build-ui.sh`: builds `ui-rs/` into `docs/pkg/`. `docs/style.css`: colors are variables at the top.
 - `docs/config.js`: public server address, written by `server/publish.ps1`.

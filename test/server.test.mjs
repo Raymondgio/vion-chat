@@ -11,6 +11,7 @@ const LM_PORT = 18788;
 const BASE = `http://127.0.0.1:${PORT}`;
 const seen = []; // requests the fake LM Studio received
 let slow = false;
+let picked = '0';
 let finish = 'stop';
 let token = '';
 
@@ -23,6 +24,7 @@ const lm = http.createServer(async (req, res) => {
   let body = '';
   for await (const part of req) body += part;
   seen.push(JSON.parse(body));
+  if (!seen.at(-1).stream) return res.end(JSON.stringify({ choices: [{ message: { content: picked } }] })); // choosing a skill
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   const say = (delta) => res.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
   say({ reasoning_content: 'hmm' });
@@ -258,9 +260,61 @@ test('a chat reports how much of the context it uses', async () => {
   assert.ok(context.limit > 0);
 });
 
+test('an answer tells how long it took', async () => {
+  const id = await newChat();
+  slow = true;
+  await api('POST', `/api/chats/${id}/send`, { content: 'hai' });
+  await answered(id);
+  slow = false;
+  const [question, answer] = (await api('GET', `/api/chats/${id}`)).body.messages;
+  assert.equal(question.totalMs, 0);
+  assert.equal(answer.tokens, 34);
+  assert.ok(answer.writeMs >= 650 && answer.totalMs >= answer.writeMs && answer.totalMs < 5000, JSON.stringify(answer));
+});
+
 test('logout of all devices ends every session', async () => {
   await api('POST', '/api/logout', { all: true });
   assert.equal((await api('GET', '/api/library')).status, 401);
+});
+
+test('the model picks a skill, a named one needs no question, and the choice can be changed', async () => {
+  token = (await api('POST', '/api/login', { username: 'budi', password: 'sandi-baru-panjang' }, { 'x-forwarded-for': '9.9.9.9' })).body.token;
+  const file = '---\r\nname: "Review PRD"\r\ndescription: "Saat minta \\"cek\\" PRD"\r\n---\r\n\r\nCek success metrics.';
+  const prd = (await api('POST', '/api/skills', { file, filename: 'SKILL.md' })).body;
+  assert.deepEqual([prd.name, prd.about, prd.body, prd.mode], ['Review PRD', 'Saat minta "cek" PRD', 'Cek success metrics.', 'auto']);
+  const chart = (await api('POST', '/api/skills', { name: 'chart', about: 'Saat kirim chart', body: 'Baca trend.' })).body;
+  const style = (await api('POST', '/api/skills', { name: 'gaya', body: 'Pakai kata account.', mode: 'always' })).body;
+  assert.equal((await api('POST', '/api/skills', { name: 'x', body: 'y' })).status, 400, 'auto needs a description');
+  const id = await newChat();
+  const last = async () => (await api('GET', `/api/chats/${id}`)).body.messages.at(-1);
+  const send = async (body) => { const n = seen.length; assert.equal((await api('POST', `/api/chats/${id}/send`, body)).status, 200); await answered(id); return seen.slice(n); };
+
+  picked = '1'; // the list is sorted by name: 1 is "chart"
+  let calls = await send({ content: 'gimana ini?', files: [{ name: 'a.txt', text: 'isi' }] });
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].messages[1].content.includes('1. chart: Saat kirim chart') && !calls[0].messages[1].content.includes('gaya'));
+  assert.ok(calls[1].messages[0].content.includes('Pakai kata account.') && calls[1].messages.at(-1).content.includes('Baca trend.'));
+  assert.deepEqual((await last()).skill, { id: chart.id, name: 'chart', manual: false });
+  assert.ok((await api('GET', `/api/chats/${id}`)).body.context.parts.skills > 0);
+
+  calls = await send({ content: 'Tolong review-PRD ini' });
+  assert.equal(calls.length, 1, 'the name was in the message');
+  assert.ok(calls[0].messages.at(-1).content.includes('Cek success metrics.') && !JSON.stringify(calls[0]).includes('Baca trend.'));
+
+  calls = await send({ from: (await last()).id, skill: null });
+  assert.ok(calls.length === 1 && !calls[0].messages.at(-1).content.includes('<skill'));
+  assert.equal((await last()).skill.manual, true);
+  calls = await send({ from: (await last()).id, skill: chart.id });
+  assert.ok(calls[0].messages.at(-1).content.includes('Baca trend.'));
+  picked = 'tidak tahu';
+  await send({ content: 'halo' });
+  assert.equal((await last()).skill, null);
+
+  assert.equal((await api('PATCH', `/api/skills/${chart.id}`, { mode: 'off' })).body.body, 'Baca trend.');
+  const again = (await api('POST', '/api/skills', { file: '---\nname: chart\ndescription: >\n  baris satu\n  baris dua\n---\nBaru.' })).body;
+  assert.deepEqual([again.id, again.mode, again.about, again.body], [chart.id, 'off', 'baris satu baris dua', 'Baru.']);
+  for (const skill of [prd, chart, style]) await api('DELETE', `/api/skills/${skill.id}`);
+  assert.deepEqual((await api('GET', '/api/library')).body.skills, []);
 });
 
 // Last: it logs in as other accounts.
@@ -269,6 +323,7 @@ test('a second account sees nothing of the first, and cannot reach it by id', as
   const chat = await newChat();
   const folder = (await api('POST', '/api/folders', { name: 'Rahasia', instructions: '' })).body.id;
   await api('POST', '/api/prompts', { prompts: [{ title: 'Punyaku', text: 'x', pick: false }] });
+  const skill = (await api('POST', '/api/skills', { name: 'punyaku', about: 'x', body: 'y' })).body.id;
   const owner = token;
   assert.ok(chat && folder);
 
@@ -281,10 +336,11 @@ test('a second account sees nothing of the first, and cannot reach it by id', as
   token = login.body.token;
 
   const library = (await api('GET', '/api/library')).body;
-  assert.deepEqual([library.chats, library.folders], [[], []]);
+  assert.deepEqual([library.chats, library.folders, library.skills], [[], [], []]);
   assert.ok(!library.prompts.some((p) => p.title === 'Punyaku'));
   for (const [method, url, body] of [['GET', `/api/chats/${chat}`], ['PATCH', `/api/chats/${chat}`, { title: 'x' }], ['DELETE', `/api/chats/${chat}`],
     ['POST', `/api/chats/${chat}/send`, { content: 'hai' }], ['POST', `/api/chats/${chat}/stop`], ['GET', `/api/chats/${chat}/stream`],
+    ['GET', `/api/skills/${skill}`], ['PATCH', `/api/skills/${skill}`, { mode: 'off' }],
     ['GET', `/api/folders/${folder}`], ['PATCH', `/api/folders/${folder}`, { name: 'x' }], ['POST', '/api/chats', { title: 'x', folderId: folder }]]) {
     assert.equal((await api(method, url, body)).status, 404, `${method} ${url}`);
   }

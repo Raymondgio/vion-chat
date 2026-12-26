@@ -51,8 +51,14 @@ Added 2026-12-26:
 - Six UX improvements: prompt library, folder files, and the other screen refinements Ray picked.
 - The model leaves VRAM 30 minutes after the last chat.
 - Context panel: share of the model context in use, boxes per category, a per-answer chart (Added or Total) and token lists.
+- Separate accounts (own chats, folders, prompts and skills), added with `add-user`.
+- Skills: auto (a short extra request picks one from names and descriptions; a name in the message skips it), always, or off.
+  The picked skill is appended to the newest user message, so the earlier chat stays cacheable.
+- Under each answer: total time, tokens per second while writing, and token count.
 
-Still to check on the laptop with the GPU on: model answers using a folder file, the Review PRD prompt, and real token counts in the panel.
+Next ideas, in order: read Excel and PowerPoint, a warning when the GPU is off, a backup outside the laptop, web search.
+
+Still to check on the laptop with the GPU on: how well the model picks skills and how long that takes, model answers using a folder file, the Review PRD prompt, and real token counts in the panel.
 
 Later, only if missed in daily use: web search, voice input.
 

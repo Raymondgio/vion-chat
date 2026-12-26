@@ -1,5 +1,5 @@
 // Requests: CORS, the API routes, and the UI files for the laptop itself.
-use crate::{App, db, model};
+use crate::{App, db, model, skills::{self, Choice}};
 use axum::{body::Body, extract::{Request, State}, http::{HeaderMap, HeaderValue, Method, StatusCode, header}, response::{IntoResponse, Response}};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
@@ -7,10 +7,10 @@ use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
-pub struct Fail(u16, String);
-type Result<T> = std::result::Result<T, Fail>;
+pub struct Fail(pub u16, pub String);
+pub type Result<T> = std::result::Result<T, Fail>;
 
-fn fail<T>(status: u16, message: &str) -> Result<T> {
+pub fn fail<T>(status: u16, message: &str) -> Result<T> {
     Err(Fail(status, message.to_string()))
 }
 impl From<rusqlite::Error> for Fail {
@@ -44,7 +44,7 @@ fn random<const N: usize>() -> [u8; N] {
     getrandom::fill(&mut bytes).expect("no random numbers");
     bytes
 }
-fn uuid() -> String {
+pub fn uuid() -> String {
     let mut b = random::<16>();
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
@@ -184,13 +184,13 @@ async fn limited(app: &App, ip: &str, check: impl Future<Output = bool>) -> Resu
 }
 
 // ---------- input checks ----------
-fn text(value: &Value, max: usize, label: &str) -> Result<String> {
+pub fn text(value: &Value, max: usize, label: &str) -> Result<String> {
     match value.as_str() {
         Some(t) if t.encode_utf16().count() <= max => Ok(t.trim().to_string()),
         _ => fail(400, &format!("{label} tidak valid.")),
     }
 }
-fn name(value: &Value, label: &str) -> Result<String> {
+pub fn name(value: &Value, label: &str) -> Result<String> {
     let result = text(value, 120, label)?;
     if result.is_empty() {
         return fail(400, &format!("{label} tidak boleh kosong."));
@@ -322,12 +322,12 @@ fn library(db: &Connection, user: i64) -> Result<Value> {
     let chats = db.prepare("SELECT id, folder_id, title, updated FROM chats WHERE user_id = ? ORDER BY updated DESC")?
         .query_map([user], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "folderId": r.get::<_, Option<String>>(1)?, "title": r.get::<_, String>(2)?, "updated": r.get::<_, i64>(3)? })))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(json!({ "folders": folders, "chats": chats, "prompts": prompts(db, user) }))
+    Ok(json!({ "folders": folders, "chats": chats, "prompts": prompts(db, user), "skills": skills::list(db, user)?.iter().map(skills::Skill::to_json).collect::<Vec<_>>() }))
 }
 
 fn show_chat(app: &App, db: &Connection, user: i64, id: &str) -> Result<Value> {
     let chat = get_chat(db, user, id)?;
-    let messages = db.prepare("SELECT id, role, content, think, files, error FROM messages WHERE chat_id = ? ORDER BY id")?
+    let messages = db.prepare("SELECT id, role, content, think, files, error, skill, answer_tokens, total_ms, write_ms FROM messages WHERE chat_id = ? ORDER BY id")?
         .query_map([id], |r| {
             let files: Vec<Value> = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
             let files: Vec<Value> = files.iter().map(|f| {
@@ -340,11 +340,15 @@ fn show_chat(app: &App, db: &Connection, user: i64, id: &str) -> Result<Value> {
                 Value::Object(out)
             }).collect();
             Ok(json!({ "id": r.get::<_, i64>(0)?, "role": r.get::<_, String>(1)?, "content": r.get::<_, String>(2)?,
-                "think": r.get::<_, String>(3)?, "files": files, "error": r.get::<_, String>(5)? }))
+                "think": r.get::<_, String>(3)?, "files": files, "error": r.get::<_, String>(5)?,
+                "skill": serde_json::from_str::<Value>(&r.get::<_, String>(6)?).unwrap_or_default(),
+                "tokens": r.get::<_, i64>(7)?, "totalMs": r.get::<_, i64>(8)?, "writeMs": r.get::<_, i64>(9)? }))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let current = model::current(app, db);
-    let history = model::history(db, id, model::answer_limit(app, false, &current), &current)?;
+    // Counts the skill of the last answer, if it still exists.
+    let skill = messages.last().and_then(|m| m["skill"]["id"].as_str()).and_then(|s| skills::get(db, user, s).ok());
+    let history = model::history(db, id, model::answer_limit(app, false, &current), &current, skill.as_ref())?;
     let from = history.from;
     // What LM Studio counted for each answer: the prompt plus the answer itself.
     let turns = db.prepare("SELECT prompt_tokens + answer_tokens FROM messages WHERE chat_id = ? AND prompt_tokens > 0 ORDER BY id")?
@@ -367,6 +371,12 @@ fn send(app: &Arc<App>, user: i64, id: &str, body: &Value) -> Result<Value> {
         Some(v) => Some(text(v, 500_000, "Pesan")?),
     };
     let think = body["think"] == true;
+    // Without `skill` the model picks one; null means none.
+    let choice = match body.get("skill") {
+        None => Choice::Auto,
+        Some(Value::Null) => Choice::None,
+        Some(v) => Choice::This(Box::new(skills::get(&db, user, v.as_str().unwrap_or_default())?)),
+    };
     let current = model::current(app, &db);
     if !current.images && files.iter().any(|f| !model::pictures(f).is_empty()) {
         return fail(400, "Model yang dipilih tidak bisa membaca gambar. Ganti model dulu.");
@@ -397,7 +407,7 @@ fn send(app: &Arc<App>, user: i64, id: &str, body: &Value) -> Result<Value> {
     if last.as_deref() != Some("user") {
         return fail(400, "Tidak ada pesan untuk dijawab.");
     }
-    let history = model::history(&db, id, limit, &current)?;
+    let history = model::history(&db, id, limit, &current, None)?;
     if history.messages.is_empty() {
         return fail(413, "Pesan atau file terlalu panjang untuk model ini. Coba bagi menjadi beberapa bagian.");
     }
@@ -406,7 +416,8 @@ fn send(app: &Arc<App>, user: i64, id: &str, body: &Value) -> Result<Value> {
     let job = Arc::new(model::Job::default());
     app.running.lock().unwrap().insert(id.to_string(), job.clone());
     // Keeps going when the phone locks or loses signal.
-    tokio::spawn(model::generate(app.clone(), job, id.to_string(), history.messages, history.system, current.id, think, limit));
+    let ask = model::Ask { chat: id.to_string(), user, model: current, think, limit, choice };
+    tokio::spawn(model::generate(app.clone(), job, ask));
     Ok(json!({}))
 }
 
@@ -417,7 +428,7 @@ fn follow(app: &App, user: i64, id: &str) -> Result<Response> {
     match app.running.lock().unwrap().get(id) {
         Some(job) => {
             let mut live = job.live.lock().unwrap();
-            let _ = sender.send(json!({ "think": live.think, "text": live.text }));
+            let _ = sender.send(json!({ "think": live.think, "text": live.text, "skill": live.skill }));
             live.listeners.push(sender);
         }
         None => {
@@ -475,6 +486,7 @@ async fn api(app: &Arc<App>, request: Request) -> Result<Response> {
     let route = format!("{} {}", head.method, shape.join("/"));
     let open = matches!(route.as_str(), "GET health" | "POST setup" | "POST login");
     const ROUTES: &[&str] = &["POST logout", "POST password", "GET status", "GET models", "POST model", "GET library", "POST prompts", "POST folders", "GET folders/:id",
+        "POST skills", "GET skills/:id", "PATCH skills/:id", "DELETE skills/:id",
         "PATCH folders/:id", "DELETE folders/:id", "POST chats", "GET chats/:id", "PATCH chats/:id", "DELETE chats/:id",
         "POST chats/:id/send", "POST chats/:id/stop", "GET chats/:id/stream"];
     if !open && !ROUTES.contains(&route.as_str()) {
@@ -551,6 +563,13 @@ async fn api(app: &Arc<App>, request: Request) -> Result<Response> {
         "POST prompts" => {
             let list = read_prompts(&body["prompts"])?;
             db::set_setting(&app.db.lock().unwrap(), &prompts_key(user), &list.to_string())?;
+            done
+        }
+        "POST skills" => skills::save(&app.db.lock().unwrap(), user, None, &body)?.full(),
+        "GET skills/:id" => skills::get(&app.db.lock().unwrap(), user, id)?.full(),
+        "PATCH skills/:id" => skills::save(&app.db.lock().unwrap(), user, Some(id), &body)?.full(),
+        "DELETE skills/:id" => {
+            app.db.lock().unwrap().execute("DELETE FROM skills WHERE id = ? AND user_id = ?", params![id, user])?;
             done
         }
         "GET folders/:id" => {

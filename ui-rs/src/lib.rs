@@ -22,6 +22,7 @@ struct Live {
     text: String,
     think: String,
     think_open: bool,
+    skill: Value,
 }
 
 #[derive(Default)]
@@ -29,6 +30,7 @@ struct State {
     folders: Vec<Value>,
     chats: Vec<Value>,
     prompts: Vec<Value>,  // the prompt library: {title, text, pick}
+    skills: Vec<Value>,   // {id, name, about, mode, tokens}
     chat: Value,          // { id, folderId, title, messages, running, remembersFrom }
     files: Vec<Value>,    // files waiting to be sent: {name, text}, {name, image, thumb} or {name, pages, thumb}
     reading: u32,         // files still being read
@@ -222,6 +224,7 @@ async fn load_library() -> Result<(), Error> {
         s.folders = library["folders"].as_array().cloned().unwrap_or_default();
         s.chats = library["chats"].as_array().cloned().unwrap_or_default();
         s.prompts = library["prompts"].as_array().cloned().unwrap_or_default();
+        s.skills = library["skills"].as_array().cloned().unwrap_or_default();
     });
     draw_library();
     Ok(())
@@ -539,8 +542,9 @@ async fn change_password() -> Result<(), Error> {
     }
 }
 async fn account() -> Result<(), Error> {
-    let choice = menu("Account", &[item("password", "Ganti password", false), item("one", "Logout di device ini", false), item("all", "Logout semua device", true)]).await;
+    let choice = menu("Account", &[item("skills", "Skills", false), item("password", "Ganti password", false), item("one", "Logout di device ini", false), item("all", "Logout semua device", true)]).await;
     match choice.as_deref() {
+        Some("skills") => manage_skills().await,
         Some("password") => change_password().await,
         Some(which) => {
             call("POST", "/api/logout", Some(&json!({ "all": which == "all" }))).await?;
@@ -551,6 +555,198 @@ async fn account() -> Result<(), Error> {
         None => Ok(()),
     }
 }
+// A button that closes the dialog with a value, for choices that are not the default on Enter.
+fn closing(class: &str, label: &str, value: &'static str) -> HtmlElement {
+    let node = button(class, label);
+    click(&node, move || dialog_box().close_with_return_value(value));
+    node
+}
+
+// ---------- skills ----------
+const MODES: [(&str, &str); 3] = [("auto", "Otomatis"), ("always", "Selalu"), ("off", "Off")];
+
+async fn manage_skills() -> Result<(), Error> {
+    let error = el("p", "error");
+    attr(&error, "role", "alert");
+    loop {
+        let skills = state(|s| s.skills.clone());
+        let list = el("div", "skills");
+        for skill in &skills {
+            let id = str_of(skill, "id").to_string();
+            let open = el("button", "");
+            attr(&open, "value", &id);
+            add(&open, &[&text("b", "", str_of(skill, "name")), &text("small", "", str_of(skill, "about"))]);
+            let mode = el("select", str_of(skill, "mode"));
+            attr(&mode, "aria-label", &format!("Mode {}", str_of(skill, "name")));
+            for (value, label) in MODES {
+                let option = text("option", "", label);
+                attr(&option, "value", value);
+                add(&mode, &[&option]);
+            }
+            set(&mode, "value", str_of(skill, "mode"));
+            let (node, message) = (mode.clone(), error.clone());
+            on(&mode, "change", move |_: Event| {
+                let (node, message, path) = (node.clone(), message.clone(), format!("/api/skills/{id}"));
+                spawn_local(async move {
+                    let mode = value_of(&node);
+                    match call("PATCH", &path, Some(&json!({ "mode": mode }))).await {
+                        Ok(_) => {
+                            node.set_class_name(&mode);
+                            message.set_text_content(None);
+                            let _ = load_library().await;
+                        }
+                        Err(Error::Offline(reason) | Error::Refused(reason)) => message.set_text_content(Some(&reason)),
+                        Err(Error::Aborted) => {}
+                    }
+                });
+            });
+            let row = el("div", "skill");
+            add(&row, &[&open, &mode]);
+            add(&list, &[&row]);
+        }
+        if skills.is_empty() {
+            add(&list, &[&text("p", "", "Belum ada skill. Upload file SKILL.md atau tulis sendiri.")]);
+        }
+        let picker = el("input", "");
+        attr(&picker, "type", "file");
+        attr(&picker, "multiple", "");
+        attr(&picker, "accept", ".md,.txt");
+        attr(&picker, "aria-label", "Upload SKILL.md");
+        picker.set_hidden(true);
+        let (node, message) = (picker.clone(), error.clone());
+        on(&picker, "change", move |_: Event| {
+            let files = file_list(node.unchecked_ref::<HtmlInputElement>().files());
+            let message = message.clone();
+            spawn_local(async move {
+                message.set_text_content(None);
+                let mut problems = Vec::new();
+                for file in files {
+                    let name = file.name();
+                    let Some(content) = JsFuture::from(file.text()).await.ok().and_then(|t| t.as_string()) else { continue };
+                    if let Err(Error::Offline(reason) | Error::Refused(reason)) = call("POST", "/api/skills", Some(&json!({ "file": content, "filename": name }))).await {
+                        problems.push(format!("{name}: {reason}"));
+                    }
+                }
+                message.set_text_content(Some(&problems.join(" ")));
+                let _ = load_library().await;
+                dialog_box().close_with_return_value("again");
+            });
+        });
+        let row = el("div", "act");
+        let upload = button("", "Upload SKILL.md");
+        add(&row, &[&picker, &upload]);
+        click(&upload, move || picker.click());
+        let new = text("button", "primary", "+ Tambah");
+        attr(&new, "value", "new");
+        add(&row, &[&new]);
+        let head = el("div", "head");
+        let close = icon_button("icon", "Tutup", "x");
+        click(&close, || dialog_box().close());
+        add(&head, &[&heading("Skills"), &close]);
+        let note = text("p", "", "Otomatis: model yang pilih, maksimal satu per pesan. Selalu: ikut di semua chat.");
+        let Some(choice) = dialog(&[head, note, list, error.clone(), row]).await else { break };
+        if choice == "again" {
+            continue;
+        }
+        error.set_text_content(None);
+        let skill = if choice == "new" { Value::Null } else { call("GET", &format!("/api/skills/{choice}"), None).await? };
+        edit_skill(skill).await?;
+        load_library().await?;
+    }
+    draw();
+    Ok(())
+}
+// `skill` is Null for a new one.
+async fn edit_skill(skill: Value) -> Result<(), Error> {
+    let title = field("input", str_of(&skill, "name"), 120);
+    attr(&title, "required", "");
+    let about = field("textarea", str_of(&skill, "about"), 2000);
+    attr(&about, "placeholder", "Contoh: Saat user minta review atau check PRD.");
+    about.set_class_name("low");
+    let body = field("textarea", str_of(&skill, "body"), 30000);
+    attr(&body, "required", "");
+    let size = text("p", "", "");
+    // The same estimate as the server: 3 characters per token.
+    let measure = {
+        let (body, size) = (body.clone(), size.clone());
+        move || size.set_text_content(Some(&format!("±{} token setiap kali dipakai", compact(value_of(&body).encode_utf16().count().div_ceil(3) as i64))))
+    };
+    measure();
+    on(&body, "input", move |_: Event| measure());
+    let mode = Rc::new(RefCell::new(skill["mode"].as_str().unwrap_or("auto").to_string()));
+    let choice = el("div", "choice");
+    attr(&choice, "role", "group");
+    attr(&choice, "aria-label", "Mode");
+    for (value, label) in MODES {
+        let node = button("", label);
+        attr(&node, "aria-pressed", &(*mode.borrow() == value).to_string());
+        let (mode, group, own) = (mode.clone(), choice.clone(), node.clone());
+        click(&node, move || {
+            *mode.borrow_mut() = value.into();
+            for other in all(&group, "button") {
+                attr(&other, "aria-pressed", "false");
+            }
+            attr(&own, "aria-pressed", "true");
+        });
+        add(&choice, &[&node]);
+    }
+    let error = el("p", "error");
+    attr(&error, "role", "alert");
+    let old = skill["id"].as_str().map(|id| format!("/api/skills/{id}"));
+    loop {
+        let row = actions("Save", false);
+        if old.is_some() {
+            let _ = row.prepend_with_node_1(&closing("danger", "Delete", "delete"));
+        }
+        let content = [heading(if old.is_some() { "Edit skill" } else { "Skill baru" }), labelled("Nama", &title), labelled("Kapan dipakai (ini yang dibaca model untuk memilih)", &about),
+            labelled("Instruksi", &body), choice.clone(), size.clone(), error.clone(), row];
+        let result = match (dialog(&content).await.as_deref(), &old) {
+            (Some("delete"), Some(path)) => {
+                if !confirm_delete(&format!("Delete skill \"{}\"?", str_of(&skill, "name")), "Jawaban yang sudah ada tidak berubah.").await {
+                    continue;
+                }
+                call("DELETE", path, None).await
+            }
+            (Some(_), path) => {
+                let change = json!({ "name": value_of(&title), "about": value_of(&about), "body": value_of(&body), "mode": *mode.borrow() });
+                call(if path.is_some() { "PATCH" } else { "POST" }, path.as_deref().unwrap_or("/api/skills"), Some(&change)).await
+            }
+            (None, _) => return Ok(()),
+        };
+        // A refusal keeps the form open, so nothing typed is lost.
+        match result {
+            Ok(_) => return Ok(()),
+            Err(Error::Offline(reason) | Error::Refused(reason)) if store(TOKEN).is_some() => error.set_text_content(Some(&reason)),
+            Err(error) => return Err(error),
+        }
+    }
+}
+// Above the newest answer: which skill was used, and a way to answer again with another one.
+fn skill_label(message: &Value, change: bool) -> Option<HtmlElement> {
+    let used = message["skill"]["name"].as_str();
+    let label = format!("✦ Skill: {}", used.unwrap_or("tidak ada"));
+    let skills: Vec<Value> = state(|s| s.skills.iter().filter(|k| k["mode"] == "auto").cloned().collect());
+    if !change || skills.is_empty() {
+        return used.map(|_| text("span", "skill-label", &label));
+    }
+    let node = button("skill-label", &format!("{label} ▾"));
+    attr(&node, "title", "Ganti skill dan jawab ulang");
+    let (id, current) = (message["id"].clone(), message["skill"]["id"].as_str().map(String::from));
+    click(&node, move || {
+        let (id, current, skills) = (id.clone(), current.clone(), skills.clone());
+        attempt(async move {
+            let mark = |on: bool| if on { "✓ " } else { "" };
+            let mut items: Vec<_> = skills.iter().map(|s| item(str_of(s, "id"), &format!("{}{}", mark(current.as_deref() == s["id"].as_str()), str_of(s, "name")), false)).collect();
+            items.push(item("none", &format!("{}Tanpa skill", mark(current.is_none())), false));
+            if let Some(choice) = menu("Jawab ulang dengan skill", &items).await {
+                submit(json!({ "from": id, "skill": Some(choice).filter(|c| c != "none") }));
+            }
+            Ok(())
+        });
+    });
+    Some(node)
+}
+
 fn drawer(open: bool) {
     let body = document().body().expect("body");
     let _ = body.class_list().toggle_with_force("drawer", open);
@@ -743,15 +939,45 @@ fn message_node(message: &Value, last: bool) -> HtmlElement {
     }
     if last && !running() {
         let node = button("", "Retry");
-        click(&node, move || submit(json!({ "from": id })));
+        // A skill chosen by hand stays; otherwise the model chooses again.
+        let mut again = json!({ "from": id });
+        if message["skill"]["manual"] == true {
+            again["skill"] = message["skill"]["id"].clone();
+        }
+        click(&node, move || submit(again.clone()));
         add(&tools, &[&node]);
     }
     let article = el("article", "msg assistant");
+    if let Some(label) = skill_label(message, last && !running()) {
+        add(&article, &[&label]);
+    }
     for part in answer_parts(raw, str_of(message, "think"), str_of(message, "error"), None) {
         add(&article, &[&part]);
     }
+    if let Some(line) = speed(message) {
+        add(&article, &[&text("p", "speed", &line)]);
+    }
     add(&article, &[&tools]);
     article
+}
+// "12,4 dtk · 68 token/dtk · 843 token". Answers from before this was measured have none.
+fn speed(message: &Value) -> Option<String> {
+    let number = |key: &str| message[key].as_i64().unwrap_or(0);
+    let (total, write, tokens) = (number("totalMs"), number("writeMs"), number("tokens"));
+    if total == 0 {
+        return None;
+    }
+    let mut line = match total {
+        ..60_000 => format!("{:.1} dtk", total as f64 / 1000.0).replace('.', ","),
+        _ => format!("{} mnt {} dtk", total / 60_000, total % 60_000 / 1000),
+    };
+    if tokens > 0 && write > 0 {
+        line.push_str(&format!(" · {} token/dtk", (tokens * 1000 + write / 2) / write));
+    }
+    if tokens > 0 {
+        line.push_str(&format!(" · {tokens} token"));
+    }
+    Some(line)
 }
 
 // The prompt library: starting points for daily use, edited by the owner.
@@ -799,10 +1025,7 @@ async fn manage_prompts() -> Result<(), Error> {
     add(&check, &[&pick, &text("span", "", "Langsung pilih file")]);
     let row = actions("Save", false);
     if index.is_some() {
-        let delete = text("button", "danger", "Delete");
-        attr(&delete, "value", "delete");
-        attr(&delete, "formnovalidate", "");
-        let _ = row.prepend_with_node_1(&delete);
+        let _ = row.prepend_with_node_1(&closing("danger", "Delete", "delete"));
     }
     let head = if index.is_some() { "Edit prompt" } else { "Prompt baru" };
     let answer = dialog(&[heading(head), labelled("Judul tombol", &title), labelled("Isi prompt", &content), check, row]).await;
@@ -856,7 +1079,7 @@ fn show_panel(open: bool) {
 // The button in the header and, when open, the panel with what fills the model's context.
 fn draw_context() {
     const SESSION: [(&str, &str, &str); 4] = [("documents", "Dokumen", "k3"), ("images", "Gambar", "k4"), ("user", "Pesan kamu", "k6"), ("assistant", "Jawaban", "k7")];
-    const SETUP: [(&str, &str, &str); 3] = [("system", "System", "k1"), ("instructions", "Instructions folder", "k2"), ("folderFiles", "File folder", "k5")];
+    const SETUP: [(&str, &str, &str); 4] = [("system", "System", "k1"), ("skills", "Skills", "k8"), ("instructions", "Instructions folder", "k2"), ("folderFiles", "File folder", "k5")];
     let context = state(|s| s.chat["context"].clone());
     let (toggle, panel) = (get("context-button"), get("context"));
     let open = panel_open() && !context.is_null();
@@ -888,7 +1111,7 @@ fn draw_context() {
     let mut nodes = vec![head, total, stack.clone(), text("p", "hint", source)];
     // One box per group, as wide as its share; the biggest first.
     let part = |key: &str| context["parts"][key].as_i64().unwrap_or(0);
-    let mut tiles = [("Dokumen", part("documents"), "k3"), ("Folder", part("folderFiles") + part("instructions"), "k5"),
+    let mut tiles = [("Skills", part("skills"), "k8"), ("Dokumen", part("documents"), "k3"), ("Folder", part("folderFiles") + part("instructions"), "k5"),
         ("Chat", part("user") + part("assistant"), "k6"), ("Gambar", part("images"), "k4"), ("System", part("system"), "k1")];
     tiles.sort_by_key(|t| std::cmp::Reverse(t.1));
     // Small groups share one box, so every label stays readable.
@@ -963,8 +1186,14 @@ fn draw_context() {
     fill(&panel, &nodes);
 }
 fn live_parts() -> Option<Vec<HtmlElement>> {
-    let live = state(|s| s.answer.as_ref().map(|a| (a.text.clone(), a.think.clone(), a.think_open)));
-    live.map(|(content, think, open)| answer_parts(&content, &think, "", Some(open)))
+    let live = state(|s| s.answer.as_ref().map(|a| (a.text.clone(), a.think.clone(), a.think_open, a.skill.clone())));
+    live.map(|(content, think, open, skill)| {
+        let mut parts = answer_parts(&content, &think, "", Some(open));
+        if let Some(label) = skill_label(&json!({ "skill": skill }), false) {
+            parts.insert(0, label);
+        }
+        parts
+    })
 }
 fn draw() {
     draw_header();
@@ -1116,6 +1345,9 @@ async fn read_stream(mine: u32, id: &str) -> Result<(), Error> {
                     if let Some(answer) = &mut s.answer {
                         answer.text.push_str(str_of(&data, "text"));
                         answer.think.push_str(str_of(&data, "think"));
+                        if !data["skill"].is_null() {
+                            answer.skill = data["skill"].clone();
+                        }
                     }
                 });
             }

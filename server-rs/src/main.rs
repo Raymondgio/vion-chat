@@ -3,6 +3,7 @@
 mod db;
 mod http;
 mod model;
+mod skills;
 
 use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex}};
 
@@ -79,6 +80,18 @@ async fn main() {
         let db = db::open(&data.join("vion-chat.db")).expect("cannot open the database");
         let username = args.get(2).map_or("", String::as_str);
         match http::add_user(&db, username, password.trim_start_matches('\u{feff}').trim_end_matches(['\r', '\n'])) {
+            Ok(message) => println!("{message}"),
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if args.get(1).is_some_and(|a| a == "import-skills") {
+        let db = db::open(&data.join("vion-chat.db")).expect("cannot open the database");
+        let argument = |i: usize| args.get(i).map_or("", String::as_str);
+        match skills::import(&db, argument(2), argument(3)) {
             Ok(message) => println!("{message}"),
             Err(message) => {
                 eprintln!("{message}");

@@ -101,6 +101,7 @@ h2#title { margin: 0; font-size: 16px; line-height: 1.35; overflow: hidden; text
 .think { margin-bottom: 10px; color: var(--soft); font-size: 14px; }
 .think summary { cursor: pointer; min-height: 32px; }
 .think div { white-space: pre-wrap; overflow-wrap: anywhere; border-left: 2px solid var(--line); padding-left: 12px; max-height: 260px; overflow-y: auto; }
+.speed { margin: 8px 0 0; color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; }
 .tools { display: flex; gap: 2px; margin-top: 4px; }
 .tools button { color: var(--soft); font-size: 13px; min-height: 36px; padding: 0 10px; }
 .tools button:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 7%, transparent); }
@@ -149,6 +150,21 @@ dialog .menu { display: grid; } dialog .menu button { overflow-wrap: anywhere; t
 dialog .menu button:hover { background: var(--bg); }
 .danger { color: var(--danger); } .primary.danger { background: var(--danger); color: var(--card); }
 
+.skill-label { display: inline-block; margin-bottom: 10px; padding: 2px 12px; border: 1px solid var(--line); border-radius: 16px; color: var(--accent); font-size: 13px; font-weight: 600; }
+button.skill-label { min-height: 36px; }
+button.skill-label:hover { border-color: var(--accent); }
+dialog .head { display: flex; align-items: center; justify-content: space-between; }
+.skills { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; max-height: 50dvh; overflow-y: auto; }
+.skill { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 0 10px 0 0; }
+.skill > button { flex: 1; min-width: 0; min-height: 56px; padding: 6px 12px; text-align: left; }
+.skill b, .skill small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; }
+.skill small { color: var(--soft); }
+.skill select { width: auto; min-height: 40px; padding: 4px 8px; font-size: 14px; flex: none; }
+.skill select.always { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.skill:has(select.off) > button { opacity: .6; }
+dialog textarea.low { min-height: 70px; }
+dialog .choice button { min-height: 40px; padding: 0 14px; font-size: 15px; }
+
 .context-button { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 8px; color: var(--soft); font-size: 14px; flex: none; }
 .context-button:hover { color: var(--ink); }
 .ring { width: 16px; height: 16px; border-radius: 50%; flex: none; background: conic-gradient(var(--accent) var(--used), var(--line) 0);
@@ -179,6 +195,7 @@ dialog .menu button:hover { background: var(--bg); }
 .chart { display: flex; align-items: flex-end; gap: 3px; height: 56px; }
 .chart i { flex: 1; max-width: 18px; min-height: 2px; background: var(--accent); border-radius: 2px; }
 .k1 { background: #8a94b0; } .k2 { background: #b86bd1; } .k3 { background: #d9892b; } .k4 { background: #2f9e6e; }
+.k8 { background: #9c8420; }
 .k5 { background: #d1556a; } .k6 { background: var(--accent); } .k7 { background: #2aa0b8; }
 
 @media (max-width: 800px) {

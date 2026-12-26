@@ -1,8 +1,8 @@
 // Everything that talks to LM Studio, and what of a chat is sent to it.
-use crate::{App, db};
+use crate::{App, db, skills::{self, Choice, Skill}};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use std::{sync::{Arc, Mutex}, time::Duration};
+use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 use tokio::sync::{Notify, mpsc};
 
 pub struct Model {
@@ -56,7 +56,7 @@ pub async fn list(app: &App) -> Option<Vec<Model>> {
 
 // ---------- what the model receives ----------
 // Cautious estimate: Indonesian text uses about 3 characters per token.
-fn tokens(text: &str) -> usize {
+pub fn tokens(text: &str) -> usize {
     text.encode_utf16().count().div_ceil(3)
 }
 const IMAGE_TOKENS: usize = 2000;
@@ -73,6 +73,7 @@ pub fn pictures(file: &Value) -> Vec<&str> {
 pub struct Parts {
     pub system: usize,
     pub instructions: usize,
+    pub skills: usize,
     pub folder_files: usize,
     pub documents: usize,
     pub images: usize,
@@ -82,10 +83,10 @@ pub struct Parts {
 
 impl Parts {
     pub fn total(&self) -> usize {
-        self.system + self.instructions + self.folder_files + self.documents + self.images + self.user + self.assistant
+        self.system + self.instructions + self.skills + self.folder_files + self.documents + self.images + self.user + self.assistant
     }
     pub fn to_json(self) -> Value {
-        json!({ "system": self.system, "instructions": self.instructions, "folderFiles": self.folder_files,
+        json!({ "system": self.system, "instructions": self.instructions, "skills": self.skills, "folderFiles": self.folder_files,
             "documents": self.documents, "images": self.images, "user": self.user, "assistant": self.assistant })
     }
 }
@@ -125,8 +126,16 @@ pub struct History {
     pub parts: Parts,
 }
 
-// The newest messages that fit in the model's context.
-pub fn history(db: &Connection, chat: &str, limit: usize, model: &Model) -> rusqlite::Result<History> {
+fn append(message: &mut Value, words: &str) {
+    let content = &mut message["content"];
+    let place = if content.is_array() { content.as_array_mut().and_then(|parts| parts.last_mut()).map(|p| &mut p["text"]) } else { Some(content) };
+    if let Some(Value::String(text)) = place {
+        text.push_str(words);
+    }
+}
+
+// The newest messages that fit in the model's context. `skill` goes with the newest user message.
+pub fn history(db: &Connection, chat: &str, limit: usize, model: &Model, skill: Option<&Skill>) -> rusqlite::Result<History> {
     let folder: Option<(String, String)> = db.query_row(
         "SELECT folders.instructions, folders.files FROM chats JOIN folders ON folders.id = chats.folder_id WHERE chats.id = ?",
         [chat], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
@@ -149,7 +158,14 @@ pub fn history(db: &Connection, chat: &str, limit: usize, model: &Model) -> rusq
         }
     }
     parts.folder_files = tokens(&system) - with_instructions;
-    let mut room = model.context as i64 - limit as i64 - tokens(&system) as i64;
+    let always = skills::always(db, chat)?;
+    if !always.is_empty() {
+        system.push_str("\n\nAlways follow these skills:");
+        system.push_str(&always);
+    }
+    let mut skill = skill.map(Skill::prompt);
+    parts.skills = tokens(&always) + skill.as_deref().map_or(0, tokens);
+    let mut room = model.context as i64 - limit as i64 - tokens(&system) as i64 - skill.as_deref().map_or(0, tokens) as i64;
     let mut picked: Vec<(i64, Value, [usize; 3])> = Vec::new();
     let mut dropped = false;
     let mut query = db.prepare("SELECT id, role, content, files FROM messages WHERE chat_id = ? ORDER BY id DESC")?;
@@ -159,11 +175,14 @@ pub fn history(db: &Connection, chat: &str, limit: usize, model: &Model) -> rusq
         if role == "assistant" && content.is_empty() {
             continue;
         }
-        let (sizes, part) = message(&role, &content, &row.get::<_, String>(3)?, model.images);
+        let (sizes, mut part) = message(&role, &content, &row.get::<_, String>(3)?, model.images);
         room -= sizes[0] as i64;
         if room < 0 {
             dropped = true;
             break;
+        }
+        if role == "user" && let Some(skill) = skill.take() {
+            append(&mut part, &skill);
         }
         picked.push((row.get(0)?, part, sizes));
     }
@@ -191,6 +210,8 @@ pub struct Live {
     pub text: String,
     pub think: String,
     pub usage: (i64, i64), // prompt and answer tokens, reported at the end
+    pub first: Option<Instant>, // when the first piece came in
+    pub skill: Value, // {id, name, manual} once it is known
     pub listeners: Vec<mpsc::UnboundedSender<Value>>,
 }
 
@@ -203,6 +224,7 @@ pub struct Job {
 impl Job {
     fn add(&self, think: &str, text: &str) {
         let mut live = self.live.lock().unwrap();
+        live.first.get_or_insert_with(Instant::now);
         live.think.push_str(think);
         live.text.push_str(text);
         let event = json!({ "think": think, "text": text });
@@ -251,21 +273,57 @@ async fn stream(app: &App, job: &Job, body: Value) -> Result<bool, String> {
     Ok(cut)
 }
 
-pub async fn generate(app: Arc<App>, job: Arc<Job>, chat: String, mut messages: Vec<Value>, system: String, model: String, think: bool, limit: usize) {
-    messages.insert(0, json!({ "role": "system", "content": system }));
+pub struct Ask {
+    pub chat: String,
+    pub user: i64,
+    pub model: Model,
+    pub think: bool,
+    pub limit: usize,
+    pub choice: Choice,
+}
+
+// Decides the skill, tells whoever is watching, and writes the answer.
+async fn answer(app: &App, job: &Job, ask: &Ask) -> Result<bool, String> {
+    let (skill, manual) = match &ask.choice {
+        Choice::Auto => (skills::pick(app, &ask.chat, ask.user, &ask.model).await, false),
+        Choice::None => (None, true),
+        Choice::This(skill) => (Some((**skill).clone()), true),
+    };
+    let read = |skill: Option<&Skill>| history(&app.db.lock().unwrap(), &ask.chat, ask.limit, &ask.model, skill).map_err(|e| e.to_string());
+    let mut found = read(skill.as_ref())?;
+    // Too long together with the skill: answer without it.
+    let skill = skill.filter(|_| !found.messages.is_empty());
+    if found.messages.is_empty() {
+        found = read(None)?;
+    }
+    if skill.is_some() || manual {
+        let note = json!({ "id": skill.as_ref().map(|s| &s.id), "name": skill.as_ref().map(|s| &s.name), "manual": manual });
+        let mut live = job.live.lock().unwrap();
+        live.skill = note.clone();
+        live.listeners.retain(|l| l.send(json!({ "skill": note })).is_ok());
+    }
+    let mut messages = found.messages;
+    messages.insert(0, json!({ "role": "system", "content": found.system }));
     // The default Qwen model ignores every other way of turning its reasoning off.
-    let mut body = json!({ "model": model, "messages": messages, "stream": true, "stream_options": { "include_usage": true }, "max_tokens": limit, "ttl": app.config.ttl_seconds });
-    if !think {
+    let mut body = json!({ "model": ask.model.id, "messages": messages, "stream": true, "stream_options": { "include_usage": true }, "max_tokens": ask.limit, "ttl": app.config.ttl_seconds });
+    if !ask.think {
         body["reasoning_effort"] = json!("none");
     }
+    stream(app, job, body).await
+}
+
+pub async fn generate(app: Arc<App>, job: Arc<Job>, ask: Ask) {
+    let start = Instant::now();
     // None means stopped by the user.
     let result = tokio::select! {
-        result = stream(&app, &job, body) => Some(result),
+        result = answer(&app, &job, &ask) => Some(result),
         _ = job.abort.notified() => None,
     };
-    let (text, thought, usage) = {
+    let total = start.elapsed().as_millis() as i64;
+    let (text, thought, usage, skill, write) = {
         let live = job.live.lock().unwrap();
-        (live.text.clone(), live.think.clone(), live.usage)
+        (live.text.clone(), live.think.clone(), live.usage, if live.skill.is_null() { String::new() } else { live.skill.to_string() },
+            live.first.map_or(0, |f| f.elapsed().as_millis() as i64))
     };
     let error = match result {
         None | Some(Ok(false)) => "",
@@ -283,13 +341,13 @@ pub async fn generate(app: Arc<App>, job: Arc<Job>, chat: String, mut messages: 
         let db = app.db.lock().unwrap();
         // The chat may have been deleted while VION was answering.
         let saved = db.execute(
-            "INSERT INTO messages (chat_id, role, content, think, error, prompt_tokens, answer_tokens) SELECT id, 'assistant', ?2, ?3, ?4, ?5, ?6 FROM chats WHERE id = ?1",
-            params![chat, text, thought, error, usage.0, usage.1]);
-        if let Err(err) = saved.and_then(|_| db.execute("UPDATE chats SET updated = ? WHERE id = ?", params![db::now(), chat])) {
+            "INSERT INTO messages (chat_id, role, content, think, error, prompt_tokens, answer_tokens, skill, total_ms, write_ms) SELECT id, 'assistant', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM chats WHERE id = ?1",
+            params![ask.chat, text, thought, error, usage.0, usage.1, skill, total, write]);
+        if let Err(err) = saved.and_then(|_| db.execute("UPDATE chats SET updated = ? WHERE id = ?", params![db::now(), ask.chat])) {
             eprintln!("could not save the answer: {err}");
         }
     }
-    app.running.lock().unwrap().remove(&chat);
+    app.running.lock().unwrap().remove(&ask.chat);
     let listeners = std::mem::take(&mut job.live.lock().unwrap().listeners);
     for listener in listeners {
         let _ = listener.send(json!({ "done": true }));

@@ -24,8 +24,9 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     )?;
     // Added later: reference documents kept with a folder. Fails harmlessly when the column exists.
     let _ = db.execute("ALTER TABLE folders ADD COLUMN files TEXT NOT NULL DEFAULT '[]'", []);
-    // Token counts that LM Studio reports for an answer (0 when unknown).
-    for column in ["prompt_tokens", "answer_tokens"] {
+    // Token counts that LM Studio reports for an answer, how long it took from sending to the end,
+    // and how long the writing itself took (0 when unknown).
+    for column in ["prompt_tokens", "answer_tokens", "total_ms", "write_ms"] {
         let _ = db.execute(&format!("ALTER TABLE messages ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"), []);
     }
     // Added later: more than one account. Each has its own chats, folders and prompts.
@@ -44,6 +45,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
          DELETE FROM settings WHERE key IN ('username', 'password');
          COMMIT;",
     )?;
+    crate::skills::add_table(&db)?;
     Ok(db)
 }
 

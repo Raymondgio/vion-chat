@@ -110,6 +110,9 @@ function __wbg_get_imports() {
             const ret = arg0.clipboard;
             return ret;
         },
+        __wbg_close_bb0f89d515a76b05: function(arg0, arg1, arg2) {
+            arg0.close(getStringFromWasm0(arg1, arg2));
+        },
         __wbg_close_deedea2b7f3905f9: function(arg0) {
             arg0.close();
         },
