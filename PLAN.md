@@ -47,7 +47,12 @@ Added 2026-12-26 (owner chose all six): reference files per folder (text only, 1
 prompt library, centred message box on an empty chat (wide screens), short model name by the message box,
 clear Think on/off with a hint, one language style (Indonesian with English terms).
 
-Added 2026-12-26: Context panel (share of the model context in use, by category, and per answer).
+Added 2026-12-26:
+- Six UX improvements: prompt library, folder files, and the other screen refinements Ray picked.
+- The model leaves VRAM 30 minutes after the last chat.
+- Context panel: share of the model context in use, boxes per category, a per-answer chart (Added or Total) and token lists.
+
+Still to check on the laptop with the GPU on: model answers using a folder file, the Review PRD prompt, and real token counts in the panel.
 
 Later, only if missed in daily use: web search, voice input.
 
