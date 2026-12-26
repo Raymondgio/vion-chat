@@ -22,7 +22,7 @@ try {
   show('warm up', '-', await ask(one, { content: 'halo, apa kabar?' }));
   const p = await chat();
   show('PRD without the word', 'Review PRD', await ask(p, { content: 'Tolong lihat dokumen fitur ini, apa yang kurang?', files: [{ name: 'checkout-prd.txt', text: prd }] }), true);
-  show('follow-up', 'Review PRD', await ask(p, { content: 'Tambahkan risiko yang belum disebut.' }));
+  const next = await ask(p, { content: 'Tambahkan risiko yang belum disebut.' }); show('follow-up (any)', next.skill?.name ?? '-', next);
   show('switch topic', '-', await ask(p, { content: 'Oke makasih. Btw, resep nasi goreng yang simple apa?' }));
   const cases = [
     ['general', '-', 'Apa bedanya OKR dan KPI?'], ['email help', '-', 'Buatkan email singkat ke vendor untuk minta jadwal meeting minggu depan.'],
@@ -33,7 +33,8 @@ try {
     ['prompt', 'dump-to-prompt', 'Aku punya ide berantakan: AI yang bantu rangkum meeting, output tabel action item, bahasa Indonesia. Jadikan instruksi rapi buat ChatGPT.'],
     ['voice', 'personal-voice', 'Tulis ulang pesan LinkedIn ini supaya terdengar seperti saya: "I am thrilled to announce my new PMP certification!"'],
     ['brd', 'Review BRD', 'Ini business case otomasi KYC: tujuan mengurangi biaya, stakeholder ops dan compliance, timeline 6 bulan. Sudah cukup kuat belum?'],
-    ['full mode', 'full-mode', 'Full mode: sebaiknya saya ambil sertifikasi PMP atau PSPO dulu?'], ['code', '-', 'Buat fungsi JavaScript untuk format angka jadi rupiah.'],
+    ['full mode', 'full-mode', 'Full mode: sebaiknya saya ambil sertifikasi PMP atau PSPO dulu?'], ['summary', '-', 'Ringkas dalam 3 poin: rapat hari ini membahas timeline Q2, budget naik 10 persen, dan vendor baru untuk payment gateway.'],
+    ['short fact', '-', 'Ibu kota Australia apa? Jawab singkat.'], ['code', '-', 'Buat fungsi JavaScript untuk format angka jadi rupiah.'],
   ];
   for (const [label, want, content] of cases) show(label, want, await ask(await chat(), { content }));
   const folder = (await api('POST', '/api/folders', { name: 'F', instructions: '', files: [{ name: 'acuan.txt', text: 'Kode internal proyek ini ZEBRA-4417. Sponsor proyek adalah Divisi Klaim.' }] })).id;

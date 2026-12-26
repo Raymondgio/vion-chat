@@ -190,7 +190,7 @@ pub async fn pick(app: &App, chat: &str, user: i64, model: &Model) -> Option<Ski
     }
     let message = if message.is_empty() { "(only files, no text)".into() } else { short(&message, 1500) };
     ask.push_str(&format!("\nUser message:\n\"\"\"\n{message}\n\"\"\"\n\nNumber of the skill:"));
-    let system = "You choose which skill, if any, an assistant uses for a user's message. Reply with one number only: the skill whose description clearly fits what the user asks for. Reply 0 when no description clearly fits, and for greetings, small talk and general questions. Never answer the message itself.";
+    let system = "You choose which skill, if any, an assistant uses for a user's message. Reply with one number only: the skill whose description clearly fits what the user asks for. Reply 0 when no description clearly fits, and for greetings, small talk and general questions. An attached document is no reason by itself: asking for a fact or a summary from it is not asking for a review, so reply 0. Never answer the message itself.";
     let body = json!({ "model": model.id, "messages": [{ "role": "system", "content": system }, { "role": "user", "content": ask }],
         "max_tokens": 16, "temperature": 0, "reasoning_effort": "none", "ttl": app.config.ttl_seconds });
     let url = format!("{}/chat/completions", app.config.lm_url);
