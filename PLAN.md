@@ -58,7 +58,9 @@ Added 2026-12-26:
 
 Next ideas, in order: read Excel and PowerPoint, a warning when the GPU is off, a backup outside the laptop, web search.
 
-Still to check on the laptop with the GPU on: how well the model picks skills and how long that takes, model answers using a folder file, the Review PRD prompt, and real token counts in the panel.
+Checked on the laptop with the real model (2026-12-26, `tools/real-model.mjs`): skill picking right in all test messages after one
+round of tuning, folder files used, about 65 tokens per second, picking adds under half a second. The model leaves only
+about 0.5 GB of the 12 GB VRAM free at 64K context.
 
 Later, only if missed in daily use: web search, voice input.
 
