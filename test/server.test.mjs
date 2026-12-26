@@ -30,6 +30,7 @@ const lm = http.createServer(async (req, res) => {
   if (slow) await new Promise((r) => setTimeout(r, 700));
   say({ content: 'Ray' });
   res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: finish }] })}\n\n`);
+  res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 1200, completion_tokens: 34 } })}\n\n`);
   res.end('data: [DONE]\n\n');
 });
 
@@ -237,6 +238,20 @@ test('the prompt library starts with defaults and can be changed', async () => {
   assert.equal((await api('POST', '/api/prompts', { prompts })).status, 200);
   assert.deepEqual((await api('GET', '/api/library')).body.prompts, prompts);
   assert.equal((await api('POST', '/api/prompts', { prompts: [{ title: '', text: 'x' }] })).status, 400);
+});
+
+test('a chat reports how much of the context it uses', async () => {
+  const folder = (await api('POST', '/api/folders', { name: 'K', instructions: 'i'.repeat(300), files: [{ name: 'a', text: 'b'.repeat(600) }] })).body.id;
+  const id = await newChat({ folderId: folder });
+  await api('POST', `/api/chats/${id}/send`, { content: 'c'.repeat(90), files: [{ name: 'd', text: 'e'.repeat(900) }] });
+  await answered(id);
+  assert.equal(seen.at(-1).stream_options.include_usage, true);
+  const { context } = (await api('GET', `/api/chats/${id}`)).body;
+  assert.deepEqual(context.turns, [1234]);
+  assert.equal(context.parts.instructions, 100);
+  assert.ok(context.parts.folderFiles >= 200 && context.parts.documents >= 300 && context.parts.user >= 30 && context.parts.assistant > 0);
+  assert.equal(context.estimate, Object.values(context.parts).reduce((a, b) => a + b));
+  assert.ok(context.limit > 0);
 });
 
 test('logout of all devices ends every session', async () => {

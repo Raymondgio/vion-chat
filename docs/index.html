@@ -58,6 +58,7 @@
     <header>
       <button id="open-menu" class="icon" aria-label="Buka daftar chat"><svg><use href="#i-menu"/></svg></button>
       <div class="where"><span id="crumb"></span><h2 id="title">Chat baru</h2></div>
+      <button id="context-button" class="context-button" aria-label="Context" aria-expanded="false" hidden></button>
       <button id="chat-menu" class="icon" aria-label="Menu chat"><svg><use href="#i-more"/></svg></button>
     </header>
     <div id="scroll"><div id="messages"></div></div>
@@ -78,6 +79,7 @@
       <input id="picker" type="file" multiple hidden accept="image/*,.pdf,.docx,.txt,.md,.csv,.json,.log">
     </form>
   </section>
+  <aside id="context" aria-label="Context" hidden></aside>
 </div>
 
 <dialog id="dialog"><form method="dialog"></form></dialog>

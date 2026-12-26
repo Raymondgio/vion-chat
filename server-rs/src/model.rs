@@ -68,8 +68,31 @@ pub fn pictures(file: &Value) -> Vec<&str> {
     }
 }
 
+// Estimated tokens in the context, by where they come from.
+#[derive(Default, Clone, Copy)]
+pub struct Parts {
+    pub system: usize,
+    pub instructions: usize,
+    pub folder_files: usize,
+    pub documents: usize,
+    pub images: usize,
+    pub user: usize,
+    pub assistant: usize,
+}
+
+impl Parts {
+    pub fn total(&self) -> usize {
+        self.system + self.instructions + self.folder_files + self.documents + self.images + self.user + self.assistant
+    }
+    pub fn to_json(self) -> Value {
+        json!({ "system": self.system, "instructions": self.instructions, "folderFiles": self.folder_files,
+            "documents": self.documents, "images": self.images, "user": self.user, "assistant": self.assistant })
+    }
+}
+
 // Documents and text together, images as separate parts.
-fn message(role: &str, content: &str, files: &str, can_see: bool) -> (usize, Value) {
+// Returns the tokens of the whole message, of its documents and of its images.
+fn message(role: &str, content: &str, files: &str, can_see: bool) -> ([usize; 3], Value) {
     let files: Vec<Value> = serde_json::from_str(files).unwrap_or_default();
     let name = |f: &Value| f["name"].as_str().unwrap_or_default().to_string();
     let mut words: Vec<String> = files.iter()
@@ -80,6 +103,7 @@ fn message(role: &str, content: &str, files: &str, can_see: bool) -> (usize, Val
             "<document name=\"{}\">\nScanned document: its {} pages are attached as images, in order.\n</document>",
             name(f), pictures(f).len())));
     }
+    let documents = tokens(&words.join("\n\n"));
     words.push(content.to_string());
     let words = words.join("\n\n");
     let images: Vec<&str> = if can_see { files.iter().flat_map(pictures).collect() } else { Vec::new() };
@@ -91,13 +115,14 @@ fn message(role: &str, content: &str, files: &str, can_see: bool) -> (usize, Val
         parts.push(json!({ "type": "text", "text": words }));
         Value::Array(parts)
     };
-    (size, json!({ "role": role, "content": content }))
+    ([size, documents, images.len() * IMAGE_TOKENS], json!({ "role": role, "content": content }))
 }
 
 pub struct History {
     pub system: String,
     pub messages: Vec<Value>,
     pub from: Option<i64>, // oldest message that still fits, when not all of them do
+    pub parts: Parts,
 }
 
 // The newest messages that fit in the model's context.
@@ -111,6 +136,10 @@ pub fn history(db: &Connection, chat: &str, limit: usize, model: &Model) -> rusq
         system.push_str("\n\nInstructions for this folder:\n");
         system.push_str(&instructions);
     }
+    let mut parts = Parts::default();
+    let with_instructions = tokens(&system);
+    parts.instructions = if instructions.is_empty() { 0 } else { tokens(&instructions) };
+    parts.system = with_instructions - parts.instructions.min(with_instructions);
     let files: Vec<Value> = serde_json::from_str(&files).unwrap_or_default();
     if !files.is_empty() {
         system.push_str("\n\nReference documents of this folder:");
@@ -119,8 +148,9 @@ pub fn history(db: &Connection, chat: &str, limit: usize, model: &Model) -> rusq
             system.push_str(&format!("\n<document name=\"{}\">\n{}\n</document>", part("name"), part("text")));
         }
     }
+    parts.folder_files = tokens(&system) - with_instructions;
     let mut room = model.context as i64 - limit as i64 - tokens(&system) as i64;
-    let mut picked: Vec<(i64, Value)> = Vec::new();
+    let mut picked: Vec<(i64, Value, [usize; 3])> = Vec::new();
     let mut dropped = false;
     let mut query = db.prepare("SELECT id, role, content, files FROM messages WHERE chat_id = ? ORDER BY id DESC")?;
     let mut rows = query.query([chat])?;
@@ -129,19 +159,25 @@ pub fn history(db: &Connection, chat: &str, limit: usize, model: &Model) -> rusq
         if role == "assistant" && content.is_empty() {
             continue;
         }
-        let (size, part) = message(&role, &content, &row.get::<_, String>(3)?, model.images);
-        room -= size as i64;
+        let (sizes, part) = message(&role, &content, &row.get::<_, String>(3)?, model.images);
+        room -= sizes[0] as i64;
         if room < 0 {
             dropped = true;
             break;
         }
-        picked.push((row.get(0)?, part));
+        picked.push((row.get(0)?, part, sizes));
     }
     picked.reverse();
-    let skip = picked.iter().take_while(|(_, m)| m["role"] == "assistant").count();
+    let skip = picked.iter().take_while(|(_, m, _)| m["role"] == "assistant").count();
     picked.drain(..skip);
     let from = if dropped { picked.first().map(|p| p.0) } else { None };
-    Ok(History { system, messages: picked.into_iter().map(|p| p.1).collect(), from })
+    for (_, part, [size, documents, images]) in &picked {
+        parts.documents += documents;
+        parts.images += images;
+        let words = size.saturating_sub(documents + images);
+        if part["role"] == "assistant" { parts.assistant += words } else { parts.user += words }
+    }
+    Ok(History { system, messages: picked.into_iter().map(|p| p.1).collect(), from, parts })
 }
 
 pub fn answer_limit(app: &App, think: bool, model: &Model) -> usize {
@@ -154,6 +190,7 @@ pub fn answer_limit(app: &App, think: bool, model: &Model) -> usize {
 pub struct Live {
     pub text: String,
     pub think: String,
+    pub usage: (i64, i64), // prompt and answer tokens, reported at the end
     pub listeners: Vec<mpsc::UnboundedSender<Value>>,
 }
 
@@ -198,6 +235,9 @@ async fn stream(app: &App, job: &Job, body: Value) -> Result<bool, String> {
             if !data["error"].is_null() {
                 return Err(format!("LM Studio: {}", data["error"]["message"].as_str().unwrap_or("error")));
             }
+            if let Some(prompt) = data["usage"]["prompt_tokens"].as_i64() {
+                job.live.lock().unwrap().usage = (prompt, data["usage"]["completion_tokens"].as_i64().unwrap_or(0));
+            }
             let choice = &data["choices"][0];
             cut |= choice["finish_reason"] == "length";
             let delta = &choice["delta"];
@@ -214,7 +254,7 @@ async fn stream(app: &App, job: &Job, body: Value) -> Result<bool, String> {
 pub async fn generate(app: Arc<App>, job: Arc<Job>, chat: String, mut messages: Vec<Value>, system: String, model: String, think: bool, limit: usize) {
     messages.insert(0, json!({ "role": "system", "content": system }));
     // The default Qwen model ignores every other way of turning its reasoning off.
-    let mut body = json!({ "model": model, "messages": messages, "stream": true, "max_tokens": limit, "ttl": app.config.ttl_seconds });
+    let mut body = json!({ "model": model, "messages": messages, "stream": true, "stream_options": { "include_usage": true }, "max_tokens": limit, "ttl": app.config.ttl_seconds });
     if !think {
         body["reasoning_effort"] = json!("none");
     }
@@ -223,9 +263,9 @@ pub async fn generate(app: Arc<App>, job: Arc<Job>, chat: String, mut messages: 
         result = stream(&app, &job, body) => Some(result),
         _ = job.abort.notified() => None,
     };
-    let (text, thought) = {
+    let (text, thought, usage) = {
         let live = job.live.lock().unwrap();
-        (live.text.clone(), live.think.clone())
+        (live.text.clone(), live.think.clone(), live.usage)
     };
     let error = match result {
         None | Some(Ok(false)) => "",
@@ -243,8 +283,8 @@ pub async fn generate(app: Arc<App>, job: Arc<Job>, chat: String, mut messages: 
         let db = app.db.lock().unwrap();
         // The chat may have been deleted while VION was answering.
         let saved = db.execute(
-            "INSERT INTO messages (chat_id, role, content, think, error) SELECT id, 'assistant', ?2, ?3, ?4 FROM chats WHERE id = ?1",
-            params![chat, text, thought, error]);
+            "INSERT INTO messages (chat_id, role, content, think, error, prompt_tokens, answer_tokens) SELECT id, 'assistant', ?2, ?3, ?4, ?5, ?6 FROM chats WHERE id = ?1",
+            params![chat, text, thought, error, usage.0, usage.1]);
         if let Err(err) = saved.and_then(|_| db.execute("UPDATE chats SET updated = ? WHERE id = ?", params![db::now(), chat])) {
             eprintln!("could not save the answer: {err}");
         }

@@ -34,6 +34,7 @@ input:not([type=file]), textarea, select { background: var(--card); border: 1px 
 #login label { font-weight: 600; font-size: 14px; }
 
 #app { height: 100dvh; display: grid; grid-template-columns: 290px minmax(0, 1fr); }
+#app.with-context { grid-template-columns: 290px minmax(0, 1fr) 300px; }
 #sidebar { background: var(--side); display: flex; flex-direction: column; gap: 10px; min-height: 0;
   padding: max(14px, env(safe-area-inset-top)) 12px max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; padding: 2px 6px; }
@@ -148,7 +149,31 @@ dialog .menu { display: grid; } dialog .menu button { overflow-wrap: anywhere; t
 dialog .menu button:hover { background: var(--bg); }
 .danger { color: var(--danger); } .primary.danger { background: var(--danger); color: var(--card); }
 
+.context-button { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 8px; color: var(--soft); font-size: 14px; flex: none; }
+.context-button:hover { color: var(--ink); }
+.ring { width: 16px; height: 16px; border-radius: 50%; flex: none; background: conic-gradient(var(--accent) var(--used), var(--line) 0);
+  -webkit-mask: radial-gradient(circle, transparent 4.5px, #000 5px); mask: radial-gradient(circle, transparent 4.5px, #000 5px); }
+#context { background: var(--side); border-left: 1px solid var(--line); overflow-y: auto; min-height: 0; padding: max(12px, env(safe-area-inset-top)) 14px 16px; font-size: 14px; }
+#context header { border: 0; padding: 0 0 8px; justify-content: space-between; }
+#context h3 { font-size: 16px; margin: 0; }
+#context h4 { display: flex; justify-content: space-between; margin: 16px 0 6px; font-size: 13px; color: var(--soft); }
+.total { display: flex; align-items: center; gap: 8px; }
+.total strong { font-size: 20px; }
+.total span:last-child { color: var(--soft); }
+.stack { display: flex; height: 8px; margin-top: 8px; border-radius: 4px; overflow: hidden; background: var(--line); }
+.stack i { display: block; min-width: 2px; }
+.usage { display: grid; grid-template-columns: 10px 1fr auto 44px; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.usage i { width: 10px; height: 10px; border-radius: 3px; }
+.usage b { font-variant-numeric: tabular-nums; }
+.usage span:last-child { color: var(--soft); text-align: right; font-size: 13px; }
+.chart { display: flex; align-items: flex-end; gap: 3px; height: 56px; }
+.chart i { flex: 1; max-width: 18px; min-height: 2px; background: var(--accent); border-radius: 2px; }
+.k1 { background: #8a94b0; } .k2 { background: #b86bd1; } .k3 { background: #d9892b; } .k4 { background: #2f9e6e; }
+.k5 { background: #d1556a; } .k6 { background: var(--accent); } .k7 { background: #2aa0b8; }
+
 @media (max-width: 800px) {
+  #app.with-context { grid-template-columns: minmax(0, 1fr); }
+  #context { position: fixed; inset: 0 0 0 auto; width: min(320px, 90vw); z-index: 2; box-shadow: -8px 0 24px rgb(0 0 0 / .25); }
   #app { grid-template-columns: minmax(0, 1fr); }
   #open-menu { display: grid; }
   .where { padding-left: 2px; }

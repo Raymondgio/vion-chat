@@ -296,9 +296,14 @@ fn show_chat(app: &App, db: &Connection, id: &str) -> Result<Value> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let current = model::current(app, db);
-    let from = model::history(db, id, model::answer_limit(app, false, &current), &current)?.from;
+    let history = model::history(db, id, model::answer_limit(app, false, &current), &current)?;
+    let from = history.from;
+    // What LM Studio counted for each answer: the prompt plus the answer itself.
+    let turns = db.prepare("SELECT prompt_tokens + answer_tokens FROM messages WHERE chat_id = ? AND prompt_tokens > 0 ORDER BY id")?
+        .query_map([id], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let context = json!({ "limit": current.context, "estimate": history.parts.total(), "parts": history.parts.to_json(), "turns": turns });
     let running = app.running.lock().unwrap().contains_key(id);
-    Ok(json!({ "id": id, "title": chat.title, "folderId": chat.folder, "messages": messages, "running": running, "remembersFrom": from }))
+    Ok(json!({ "id": id, "title": chat.title, "folderId": chat.folder, "messages": messages, "running": running, "remembersFrom": from, "context": context }))
 }
 
 // Send a message. With `from`, that message and everything after it is replaced (Edit and Retry).

@@ -15,6 +15,7 @@ use web_sys::{AbortController, Event, HtmlDialogElement, HtmlElement, HtmlInputE
 
 const OPEN: &str = "vion-chat-open-folders";
 const THINK: &str = "vion-chat-think";
+const PANEL: &str = "vion-chat-context";
 
 #[derive(Default)]
 struct Live {
@@ -823,6 +824,101 @@ fn draw_header() {
     let title = state(|s| str_of(&s.chat, "title").to_string());
     get("title").set_text_content(Some(&title));
     get("chat-menu").set_hidden(chat_id().is_none());
+    draw_context();
+}
+
+// 950 -> "950", 12_300 -> "12k"
+fn compact(n: i64) -> String {
+    match n {
+        ..1000 => n.to_string(),
+        1000..10_000 => format!("{:.1}k", n as f64 / 1000.0),
+        _ => format!("{}k", (n + 500) / 1000),
+    }
+}
+fn percent(part: i64, whole: i64) -> String {
+    let value = part as f64 * 100.0 / whole.max(1) as f64;
+    if value > 0.0 && value < 1.0 { "<1%".into() } else { format!("{value:.0}%") }
+}
+fn styled(tag: &str, class: &str, style: &str) -> HtmlElement {
+    let node = el(tag, class);
+    attr(&node, "style", style);
+    node
+}
+fn panel_open() -> bool {
+    store(PANEL).as_deref() == Some("open")
+}
+fn show_panel(open: bool) {
+    save(PANEL, Some(if open { "open" } else { "closed" }));
+    draw_context();
+}
+
+// The button in the header and, when open, the panel with what fills the model's context.
+fn draw_context() {
+    const SESSION: [(&str, &str, &str); 4] = [("documents", "Dokumen", "k3"), ("images", "Gambar", "k4"), ("user", "Pesan kamu", "k6"), ("assistant", "Jawaban", "k7")];
+    const SETUP: [(&str, &str, &str); 3] = [("system", "System", "k1"), ("instructions", "Instructions folder", "k2"), ("folderFiles", "File folder", "k5")];
+    let context = state(|s| s.chat["context"].clone());
+    let (button, panel) = (get("context-button"), get("context"));
+    let open = panel_open() && !context.is_null();
+    button.set_hidden(context.is_null());
+    panel.set_hidden(!open);
+    attr(&button, "aria-expanded", &open.to_string());
+    let _ = get("app").class_list().toggle_with_force("with-context", open);
+    if context.is_null() {
+        return;
+    }
+    let turns: Vec<i64> = context["turns"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+    let limit = context["limit"].as_i64().unwrap_or(1).max(1);
+    // LM Studio's own count of the last answer when there is one, else our estimate.
+    let used = turns.last().copied().unwrap_or_else(|| context["estimate"].as_i64().unwrap_or(0));
+    let ring = || styled("span", "ring", &format!("--used: {}%", used * 100 / limit));
+    fill(&button, &[ring(), text("span", "", &percent(used, limit))]);
+    if !open {
+        return;
+    }
+    let head = el("header", "");
+    let close = icon_button("icon", "Tutup context", "x");
+    click(&close, || show_panel(false));
+    add(&head, &[&text("h3", "", "Context"), &close]);
+    let total = el("div", "total");
+    add(&total, &[&ring(), &text("strong", "", &percent(used, limit)), &text("span", "", &format!("{} / {}", compact(used), compact(limit)))]);
+    let source = if turns.is_empty() { "Total masih perkiraan." } else { "Total dari hitungan LM Studio, rincian perkiraan." };
+    let estimate = context["estimate"].as_i64().unwrap_or(0);
+    let stack = el("div", "stack");
+    let mut nodes = vec![head, total, stack.clone(), text("p", "hint", source)];
+    for (title, rows) in [("Chat ini", &SESSION[..]), ("Setup", &SETUP[..])] {
+        let value = |key: &str| context["parts"][key].as_i64().unwrap_or(0);
+        let sum: i64 = rows.iter().map(|r| value(r.0)).sum();
+        let group = el("h4", "");
+        add(&group, &[&text("span", "", title), &text("span", "", &compact(sum))]);
+        nodes.push(group);
+        for (key, label, color) in rows {
+            let tokens = value(key);
+            if tokens == 0 {
+                continue;
+            }
+            add(&stack, &[&styled("i", color, &format!("width: {:.2}%", tokens as f64 * 100.0 / limit as f64))]);
+            let row = el("div", "usage");
+            add(&row, &[&el("i", color), &text("span", "", label), &text("b", "", &compact(tokens)), &text("span", "", &percent(tokens, estimate))]);
+            nodes.push(row);
+        }
+    }
+    if !turns.is_empty() {
+        let group = el("h4", "");
+        add(&group, &[&text("span", "", "Per jawaban")]);
+        // Only the newest answers fit in the panel.
+        let shown = &turns[turns.len().saturating_sub(32)..];
+        let top = shown.iter().copied().max().unwrap_or(1).max(1);
+        let chart = el("div", "chart");
+        attr(&chart, "role", "img");
+        attr(&chart, "aria-label", &format!("Token terpakai setelah tiap jawaban, terakhir {}", compact(used)));
+        for (i, total) in shown.iter().enumerate() {
+            let bar = styled("i", "", &format!("height: {}%", total * 100 / top));
+            attr(&bar, "title", &format!("Jawaban {}: {} token", turns.len() - shown.len() + i + 1, total));
+            add(&chart, &[&bar]);
+        }
+        nodes.extend([group, chart, text("p", "hint", &format!("#1: {} · #{}: {}", compact(turns[0]), turns.len(), compact(used)))]);
+    }
+    fill(&panel, &nodes);
 }
 fn live_parts() -> Option<Vec<HtmlElement>> {
     let live = state(|s| s.answer.as_ref().map(|a| (a.text.clone(), a.think.clone(), a.think_open)));
@@ -1201,6 +1297,7 @@ fn wire() {
     });
     click(&get("model"), || attempt(pick_model()));
     click(&get("account"), || attempt(account()));
+    click(&get("context-button"), || show_panel(!panel_open()));
     click(&get("open-menu"), || drawer(true));
     click(&get("scrim"), || drawer(false));
     on(&window(), "keydown", |e: KeyboardEvent| {

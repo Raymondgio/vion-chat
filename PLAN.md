@@ -47,6 +47,8 @@ Added 2026-12-26 (owner chose all six): reference files per folder (text only, 1
 prompt library, centred message box on an empty chat (wide screens), short model name by the message box,
 clear Think on/off with a hint, one language style (Indonesian with English terms).
 
+Added 2026-12-26: Context panel (share of the model context in use, by category, and per answer).
+
 Later, only if missed in daily use: web search, voice input.
 
 ## Working on this repo
