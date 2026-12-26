@@ -28,7 +28,7 @@ Reply to the owner in Indonesian with English technical terms, short and simple.
 - `ui-rs/src/`: `lib.rs` the whole UI, `files.rs` attachments, `markdown.rs`, `docx.rs` (read and write), `dom.rs`.
 - `build-ui.sh`: builds `ui-rs/` into `docs/pkg/`. `docs/style.css`: colors are variables at the top.
 - `docs/config.js`: public server address, written by `server/publish.ps1`.
-- `test/server.test.mjs`: server tests with a fake LM Studio. `cargo test` in `ui-rs/`: UI safety tests.
+- `test/server.test.mjs`: server tests with a fake LM Studio. `test/real-model.mjs`: skill picking and speed with the real model, on the laptop only. `cargo test` in `ui-rs/`: UI safety tests.
 
 ## Rules
 - Every route needs a session unless it has `open: true`. Password setup works only from the laptop.
