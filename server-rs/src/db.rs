@@ -22,6 +22,8 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
            files TEXT NOT NULL DEFAULT '[]', error TEXT NOT NULL DEFAULT '');
          CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id, id);",
     )?;
+    // Added later: reference documents kept with a folder. Fails harmlessly when the column exists.
+    let _ = db.execute("ALTER TABLE folders ADD COLUMN files TEXT NOT NULL DEFAULT '[]'", []);
     Ok(db)
 }
 

@@ -207,6 +207,52 @@ fn read_files(value: &Value) -> Result<Vec<Value>> {
     }).collect()
 }
 
+const FOLDER_TEXT: usize = 100_000; // about half of the model's context
+// Reference documents of a folder: text only, sent along with every chat in it.
+fn folder_files(value: &Value) -> Result<String> {
+    let files = read_files(value)?;
+    let mut total = 0;
+    for file in &files {
+        match file["text"].as_str() {
+            Some(t) => total += t.encode_utf16().count(),
+            None => return fail(400, "File folder harus berisi teks (PDF teks, Word, atau teks)."),
+        }
+    }
+    if total > FOLDER_TEXT {
+        return fail(413, "File di folder ini terlalu panjang. Kurangi file-nya.");
+    }
+    Ok(Value::Array(files).to_string())
+}
+
+// The prompt library: what the buttons on an empty chat put in the message box.
+fn default_prompts() -> Value {
+    let prompt = |title: &str, text: &str, pick: bool| json!({ "title": title, "text": text, "pick": pick });
+    json!([
+        prompt("Review BRD", "Tolong review BRD ini sebagai Product Manager senior. Cek: tujuan bisnis, scope, stakeholder, requirement yang ambigu atau belum terukur, risiko, dan asumsi. Akhiri dengan daftar pertanyaan dan saran perbaikan.", true),
+        prompt("Review PRD", "Tolong review PRD ini sebagai Product Manager senior. Cek: problem statement, target user, success metrics, user story dan acceptance criteria, edge case, serta dependency. Beri saran perbaikan sesuai prioritas.", true),
+        prompt("Review CV", "Tolong review CV ini untuk posisi Project atau Product Manager. Sebutkan kekuatan, yang lemah, achievement yang perlu angka, dan contoh kalimat yang lebih kuat.", true),
+        prompt("Review dokumen", "Tolong review dokumen ini. Sebutkan poin utama, yang kurang jelas, dan saran perbaikan.", true),
+        prompt("Assess gambar", "Tolong assess gambar ini. Jelaskan apa yang terlihat, masalahnya, dan saran kamu.", true),
+        prompt("Rapikan tulisan", "Tolong rapikan tulisan ini supaya jelas dan singkat:\n\n", false),
+    ])
+}
+fn prompts(db: &Connection) -> Value {
+    db::setting(db, "prompts").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_else(default_prompts)
+}
+fn read_prompts(value: &Value) -> Result<Value> {
+    let Some(list) = value.as_array().filter(|l| l.len() <= 30) else { return fail(400, "Maksimal 30 prompt.") };
+    let list = list.iter().map(|p| {
+        let content = text(&p["text"], 4000, "Isi prompt")?;
+        if content.is_empty() {
+            return fail(400, "Isi prompt tidak boleh kosong.");
+        }
+        // Keep a trailing blank line: the user types after it.
+        let content = p["text"].as_str().unwrap_or(&content);
+        Ok(json!({ "title": name(&p["title"], "Judul prompt")?, "text": content, "pick": p["pick"] == true }))
+    }).collect::<Result<Vec<_>>>()?;
+    Ok(Value::Array(list))
+}
+
 // ---------- routes ----------
 fn client_ip(headers: &HeaderMap) -> String {
     // Tailscale appends the real visitor address, so only the last entry is trusted.
@@ -222,13 +268,13 @@ fn is_local(app: &App, headers: &HeaderMap) -> bool {
 }
 
 fn library(db: &Connection) -> Result<Value> {
-    let folders = db.prepare("SELECT id, name, instructions FROM folders ORDER BY name COLLATE NOCASE")?
-        .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "instructions": r.get::<_, String>(2)? })))?
+    let folders = db.prepare("SELECT id, name, instructions, json_array_length(files) FROM folders ORDER BY name COLLATE NOCASE")?
+        .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "instructions": r.get::<_, String>(2)?, "fileCount": r.get::<_, i64>(3)? })))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let chats = db.prepare("SELECT id, folder_id, title, updated FROM chats ORDER BY updated DESC")?
         .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "folderId": r.get::<_, Option<String>>(1)?, "title": r.get::<_, String>(2)?, "updated": r.get::<_, i64>(3)? })))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(json!({ "folders": folders, "chats": chats }))
+    Ok(json!({ "folders": folders, "chats": chats, "prompts": prompts(db) }))
 }
 
 fn show_chat(app: &App, db: &Connection, id: &str) -> Result<Value> {
@@ -375,7 +421,7 @@ async fn api(app: &Arc<App>, request: Request) -> Result<Response> {
     }
     let route = format!("{} {}", head.method, shape.join("/"));
     let open = matches!(route.as_str(), "GET health" | "POST setup" | "POST login");
-    const ROUTES: &[&str] = &["POST logout", "POST password", "GET status", "GET models", "POST model", "GET library", "POST folders",
+    const ROUTES: &[&str] = &["POST logout", "POST password", "GET status", "GET models", "POST model", "GET library", "POST prompts", "POST folders", "GET folders/:id",
         "PATCH folders/:id", "DELETE folders/:id", "POST chats", "GET chats/:id", "PATCH chats/:id", "DELETE chats/:id",
         "POST chats/:id/send", "POST chats/:id/stop", "GET chats/:id/stream"];
     if !open && !ROUTES.contains(&route.as_str()) {
@@ -446,18 +492,31 @@ async fn api(app: &Arc<App>, request: Request) -> Result<Response> {
             }
         }
         "GET library" => library(&app.db.lock().unwrap())?,
+        "POST prompts" => {
+            let list = read_prompts(&body["prompts"])?;
+            db::set_setting(&app.db.lock().unwrap(), "prompts", &list.to_string())?;
+            done
+        }
+        "GET folders/:id" => {
+            let db = app.db.lock().unwrap();
+            folder_id(&db, &json!(id))?;
+            let files: String = db.query_row("SELECT files FROM folders WHERE id = ?", [id], |r| r.get(0))?;
+            json!({ "files": serde_json::from_str::<Value>(&files).unwrap_or_else(|_| json!([])) })
+        }
         "POST folders" => {
             let db = app.db.lock().unwrap();
             let new = uuid();
-            db.execute("INSERT INTO folders VALUES (?, ?, ?, ?)", params![new, name(&body["name"], "Nama folder")?,
-                text(body.get("instructions").filter(|v| !v.is_null()).unwrap_or(&json!("")), 20_000, "Instructions")?, db::now()])?;
+            db.execute("INSERT INTO folders (id, name, instructions, created, files) VALUES (?, ?, ?, ?, ?)", params![new, name(&body["name"], "Nama folder")?,
+                text(body.get("instructions").filter(|v| !v.is_null()).unwrap_or(&json!("")), 20_000, "Instructions")?, db::now(), folder_files(&body["files"])?])?;
             json!({ "id": new })
         }
         "PATCH folders/:id" => {
             let db = app.db.lock().unwrap();
             folder_id(&db, &json!(id))?;
-            db.execute("UPDATE folders SET name = ?, instructions = ? WHERE id = ?", params![name(&body["name"], "Nama folder")?,
-                text(body.get("instructions").filter(|v| !v.is_null()).unwrap_or(&json!("")), 20_000, "Instructions")?, id])?;
+            // Without `files` the folder keeps the ones it has.
+            let files = body.get("files").map(folder_files).transpose()?;
+            db.execute("UPDATE folders SET name = ?, instructions = ?, files = coalesce(?, files) WHERE id = ?", params![name(&body["name"], "Nama folder")?,
+                text(body.get("instructions").filter(|v| !v.is_null()).unwrap_or(&json!("")), 20_000, "Instructions")?, files, id])?;
             done
         }
         // Chats inside a deleted folder are kept and move to "no folder".

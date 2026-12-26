@@ -44,10 +44,9 @@
 <div id="app" hidden>
   <aside id="sidebar" aria-label="Folder dan chat">
     <div class="brand"><img src="icons/icon.svg" alt="" width="26" height="26">VION Chat</div>
-    <button id="new-chat" class="new"><svg><use href="#i-plus"/></svg>New chat</button>
-    <input id="search" type="search" placeholder="Search chat" aria-label="Search chat">
+    <button id="new-chat" class="new"><svg><use href="#i-plus"/></svg>Chat baru</button>
+    <input id="search" type="search" placeholder="Cari chat" aria-label="Cari chat">
     <nav id="library"></nav>
-    <button id="model" class="model" title="Ganti model" aria-label="Ganti model"></button>
     <div class="foot">
       <span id="status" role="status"></span>
       <button id="account" class="icon" aria-label="Account"><svg><use href="#i-more"/></svg></button>
@@ -58,7 +57,7 @@
   <section id="chat">
     <header>
       <button id="open-menu" class="icon" aria-label="Buka daftar chat"><svg><use href="#i-menu"/></svg></button>
-      <div class="where"><span id="crumb"></span><h2 id="title">New chat</h2></div>
+      <div class="where"><span id="crumb"></span><h2 id="title">Chat baru</h2></div>
       <button id="chat-menu" class="icon" aria-label="Menu chat"><svg><use href="#i-more"/></svg></button>
     </header>
     <div id="scroll"><div id="messages"></div></div>
@@ -66,11 +65,16 @@
       <p id="notice" class="error" role="alert"></p>
       <div id="files"></div>
       <div class="box">
-        <button type="button" id="attach" class="icon" aria-label="Upload gambar atau dokumen"><svg><use href="#i-plus"/></svg></button>
         <textarea id="input" rows="1" placeholder="Ketik pesan..." aria-label="Pesan"></textarea>
-        <button type="button" id="think" class="think-toggle" aria-pressed="false" title="VION berpikir dulu: lebih teliti, tapi lebih lama">Think</button>
-        <button id="send" class="send" aria-label="Kirim"><svg><use href="#i-send"/></svg></button>
+        <div class="bar">
+          <button type="button" id="attach" class="icon" aria-label="Upload gambar atau dokumen"><svg><use href="#i-plus"/></svg></button>
+          <span class="gap"></span>
+          <button type="button" id="model" class="model" aria-label="Ganti model"></button>
+          <button type="button" id="think" class="think-toggle" aria-pressed="false">Think: off</button>
+          <button id="send" class="send" aria-label="Kirim"><svg><use href="#i-send"/></svg></button>
+        </div>
       </div>
+      <p id="think-hint" class="hint">Think on: model berpikir dulu. Lebih teliti, tapi lebih lama.</p>
       <input id="picker" type="file" multiple hidden accept="image/*,.pdf,.docx,.txt,.md,.csv,.json,.log">
     </form>
   </section>

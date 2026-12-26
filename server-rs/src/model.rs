@@ -102,13 +102,22 @@ pub struct History {
 
 // The newest messages that fit in the model's context.
 pub fn history(db: &Connection, chat: &str, limit: usize, model: &Model) -> rusqlite::Result<History> {
-    let instructions: Option<String> = db.query_row(
-        "SELECT folders.instructions FROM chats JOIN folders ON folders.id = chats.folder_id WHERE chats.id = ?",
-        [chat], |r| r.get(0)).optional()?;
+    let folder: Option<(String, String)> = db.query_row(
+        "SELECT folders.instructions, folders.files FROM chats JOIN folders ON folders.id = chats.folder_id WHERE chats.id = ?",
+        [chat], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let (instructions, files) = folder.unwrap_or_default();
     let mut system = String::from("You are VION Chat, a helpful assistant. Reply in the language the user writes in. Format with Markdown. Write formulas as plain text (x² + 1/2), never as LaTeX.");
-    if let Some(text) = instructions.filter(|t| !t.is_empty()) {
+    if !instructions.is_empty() {
         system.push_str("\n\nInstructions for this folder:\n");
-        system.push_str(&text);
+        system.push_str(&instructions);
+    }
+    let files: Vec<Value> = serde_json::from_str(&files).unwrap_or_default();
+    if !files.is_empty() {
+        system.push_str("\n\nReference documents of this folder:");
+        for file in &files {
+            let part = |key: &str| file[key].as_str().unwrap_or_default();
+            system.push_str(&format!("\n<document name=\"{}\">\n{}\n</document>", part("name"), part("text")));
+        }
     }
     let mut room = model.context as i64 - limit as i64 - tokens(&system) as i64;
     let mut picked: Vec<(i64, Value)> = Vec::new();

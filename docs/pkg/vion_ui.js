@@ -375,6 +375,9 @@ function __wbg_get_imports() {
             const ret = arg0.open;
             return ret;
         },
+        __wbg_prepend_44cd400d41dcfa29: function() { return handleError(function (arg0, arg1) {
+            arg0.prepend(arg1);
+        }, arguments); },
         __wbg_preventDefault_14833ea7ff4143f8: function(arg0) {
             arg0.preventDefault();
         },
@@ -626,7 +629,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 38, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 39, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_a59c9ce562abf618___convert__closures_____invoke___wasm_bindgen_a59c9ce562abf618___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_a59c9ce562abf618___JsError___true_);
             return ret;
         },

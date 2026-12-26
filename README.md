@@ -1,7 +1,7 @@
 # VION Chat
 
 Chat pribadi dari HP ke model AI yang jalan di laptop rumah lewat LM Studio (sekarang Qwen, bisa ganti di app).
-Folder berisi chat, instructions per folder, upload gambar, PDF, Word dan teks.
+Folder berisi chat, instructions dan file acuan per folder, prompt library yang bisa diedit, upload gambar, PDF, Word dan teks.
 
 ```
 HP -> GitHub Pages (UI) -> Tailscale Funnel (HTTPS) -> server di laptop -> LM Studio -> model

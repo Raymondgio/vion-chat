@@ -54,7 +54,7 @@ input:not([type=file]), textarea, select { background: var(--card); border: 1px 
 .inside { margin-left: 18px; padding-left: 6px; border-left: 1px solid var(--line); }
 .hint { color: var(--soft); font-size: 14px; padding: 6px 8px; margin: 0; }
 .foot { display: flex; align-items: center; justify-content: space-between; font-size: 14px; color: var(--soft); padding-left: 8px; }
-.model { font-size: 13px; color: var(--soft); text-align: left; padding: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
+.model { font-size: 14px; color: var(--soft); min-height: 36px; max-width: 45%; padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, transparent); }
 .model:empty { display: none; }
 #status::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 8px; background: var(--soft); }
@@ -113,11 +113,25 @@ h2#title { margin: 0; font-size: 16px; line-height: 1.35; overflow: hidden; text
 
 #composer { width: 100%; max-width: 796px; margin: 0 auto; padding: 0 18px max(14px, env(safe-area-inset-bottom)); }
 #composer .error { padding: 0 6px 8px; }
-.box { display: flex; align-items: flex-end; gap: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 6px; }
+.box { display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 6px; }
 .box:focus-within { border-color: var(--accent); }
-.box textarea { border: 0; background: none; padding: 10px 4px; resize: none; max-height: 200px; outline: none; line-height: 1.5; }
-.think-toggle { min-height: 36px; margin: 4px 4px 4px 0; padding: 0 12px; border: 1px solid var(--line); border-radius: 18px; color: var(--soft); font-size: 14px; flex: none; }
-.think-toggle[aria-pressed=true] { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.box textarea { border: 0; background: none; padding: 10px 8px 4px; resize: none; max-height: 200px; outline: none; line-height: 1.5; }
+.bar { display: flex; align-items: center; gap: 4px; }
+.gap { flex: 1; }
+#think-hint { padding: 4px 8px 0; font-size: 13px; }
+#composer:not(:has(#think[aria-pressed=true])) #think-hint { display: none; }
+/* On a wide screen an empty chat keeps the message box right under the heading. */
+@media (min-width: 801px) {
+  #chat.fresh #scroll { flex: 0 1 auto; margin-top: auto; }
+  #chat.fresh #composer { margin-bottom: auto; }
+  #chat.fresh .empty { margin-top: 0; }
+  #chat.fresh #messages { padding-bottom: 20px; }
+}
+.think-toggle { min-height: 36px; margin: 0 4px; padding: 0 12px; border: 1px solid var(--line); border-radius: 18px; color: var(--soft); font-size: 14px; flex: none; }
+.think-toggle[aria-pressed=true] { border-color: var(--accent); color: var(--on-accent); background: var(--accent); font-weight: 600; }
+.starters button.manage { border-style: dashed; color: var(--soft); background: none; }
+dialog .row-check { display: flex; align-items: center; gap: 8px; font-weight: 400; }
+dialog .row-check input { width: 20px; height: 20px; }
 .send { width: 44px; height: 44px; border-radius: 13px; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); flex: none; }
 .send:disabled { opacity: .4; }
 

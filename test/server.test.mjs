@@ -216,6 +216,29 @@ test('the password can be changed; old sessions and the old password stop workin
   assert.ok(results.some((r) => r.status === 429), 'guessing the current password is limited too');
 });
 
+test('files of a folder are sent with every chat in it', async () => {
+  const files = [{ name: 'brd.docx', text: 'isi BRD rahasia' }];
+  const folder = (await api('POST', '/api/folders', { name: 'Proyek', files })).body.id;
+  assert.deepEqual((await api('GET', `/api/folders/${folder}`)).body.files, files);
+  await api('PATCH', `/api/folders/${folder}`, { name: 'Proyek 2' });
+  const id = await newChat({ folderId: folder });
+  await api('POST', `/api/chats/${id}/send`, { content: 'ringkas' });
+  await answered(id);
+  assert.match(seen.at(-1).messages[0].content, /brd\.docx[\s\S]*isi BRD rahasia/);
+  assert.equal((await api('GET', '/api/library')).body.folders.find((f) => f.id === folder).fileCount, 1);
+  const image = 'data:image/jpeg;base64,AAAA';
+  assert.equal((await api('PATCH', `/api/folders/${folder}`, { name: 'x', files: [{ name: 'a.jpg', image, thumb: image }] })).status, 400);
+  assert.equal((await api('PATCH', `/api/folders/${folder}`, { name: 'x', files: [{ name: 'a', text: 'a'.repeat(100001) }] })).status, 413);
+});
+
+test('the prompt library starts with defaults and can be changed', async () => {
+  assert.ok((await api('GET', '/api/library')).body.prompts.some((p) => p.title === 'Review PRD'));
+  const prompts = [{ title: 'Punyaku', text: 'Tolong cek:\n\n', pick: false }];
+  assert.equal((await api('POST', '/api/prompts', { prompts })).status, 200);
+  assert.deepEqual((await api('GET', '/api/library')).body.prompts, prompts);
+  assert.equal((await api('POST', '/api/prompts', { prompts: [{ title: '', text: 'x' }] })).status, 400);
+});
+
 test('logout of all devices ends every session', async () => {
   await api('POST', '/api/logout', { all: true });
   assert.equal((await api('GET', '/api/library')).status, 401);

@@ -8,7 +8,7 @@ mod markdown;
 use api::{Error, TOKEN, call};
 use dom::*;
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::BTreeSet};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{AbortController, Event, HtmlDialogElement, HtmlElement, HtmlInputElement, HtmlTextAreaElement, KeyboardEvent};
@@ -27,6 +27,7 @@ struct Live {
 struct State {
     folders: Vec<Value>,
     chats: Vec<Value>,
+    prompts: Vec<Value>,  // the prompt library: {title, text, pick}
     chat: Value,          // { id, folderId, title, messages, running, remembersFrom }
     files: Vec<Value>,    // files waiting to be sent: {name, text}, {name, image, thumb} or {name, pages, thumb}
     reading: u32,         // files still being read
@@ -47,7 +48,7 @@ fn state<T>(run: impl FnOnce(&mut State) -> T) -> T {
 }
 
 fn blank(folder: Value) -> Value {
-    json!({ "id": null, "folderId": folder, "title": "New chat", "messages": [], "running": false })
+    json!({ "id": null, "folderId": folder, "title": "Chat baru", "messages": [], "running": false })
 }
 fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
@@ -218,6 +219,7 @@ async fn load_library() -> Result<(), Error> {
     state(|s| {
         s.folders = library["folders"].as_array().cloned().unwrap_or_default();
         s.chats = library["chats"].as_array().cloned().unwrap_or_default();
+        s.prompts = library["prompts"].as_array().cloned().unwrap_or_default();
     });
     draw_library();
     Ok(())
@@ -280,7 +282,7 @@ fn draw_library() {
     let matches = |s: &str| s.to_lowercase().contains(&query);
     let (folders, chats) = state(|s| (s.folders.clone(), s.chats.clone()));
     let current = chat_id();
-    let group = text("div", "group", "Folders");
+    let group = text("div", "group", "Folder");
     let new = icon_button("icon", "Folder baru", "plus");
     click(&new, || attempt(edit_folder(Value::Null)));
     add(&group, &[&new]);
@@ -297,7 +299,7 @@ fn draw_library() {
         nodes.push(text("p", "hint", "Buat folder untuk mengelompokkan chat."));
     }
     let loose: Vec<&Value> = chats.iter().filter(|c| c["folderId"].is_null() && matches(str_of(c, "title"))).collect();
-    nodes.push(text("div", "group", "Recents"));
+    nodes.push(text("div", "group", "Chat terbaru"));
     nodes.extend(loose.iter().map(|c| chat_row(c, current.as_deref())));
     if loose.is_empty() {
         nodes.push(text("p", "hint", if query.is_empty() { "Chat tanpa folder muncul di sini." } else { "Tidak ada yang cocok." }));
@@ -312,11 +314,17 @@ async fn edit_folder(folder: Value) -> Result<(), Error> {
     let instructions = field("textarea", str_of(&folder, "instructions"), 20000);
     attr(&instructions, "placeholder", "Contoh: Jawab singkat, pakai tabel untuk perbandingan.");
     let title = if folder.is_null() { "Folder baru" } else { "Edit folder" };
-    let content = [heading(title), labelled("Nama", &name), labelled("Instructions untuk semua chat di folder ini", &instructions), actions("Save", false)];
+    let kept = match folder["id"].as_str() {
+        Some(id) => call("GET", &format!("/api/folders/{id}"), None).await?["files"].as_array().cloned().unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let save_row = actions("Save", false);
+    let (attached, chosen) = folder_picker(kept, &save_row);
+    let content = [heading(title), labelled("Nama", &name), labelled("Instructions untuk semua chat di folder ini", &instructions), chosen, save_row];
     if dialog(&content).await.is_none() {
         return Ok(());
     }
-    let body = json!({ "name": value_of(&name), "instructions": value_of(&instructions) });
+    let body = json!({ "name": value_of(&name), "instructions": value_of(&instructions), "files": *attached.borrow() });
     if folder.is_null() {
         let created = call("POST", "/api/folders", Some(&body)).await?;
         state(|s| s.open_folders.insert(str_of(&created, "id").to_string()));
@@ -328,10 +336,69 @@ async fn edit_folder(folder: Value) -> Result<(), Error> {
     draw_header();
     Ok(())
 }
+type Attached = Rc<RefCell<Vec<Value>>>;
+// The reference files of a folder inside its dialog: a list with remove buttons and a picker.
+fn folder_picker(kept: Vec<Value>, save_row: &HtmlElement) -> (Attached, HtmlElement) {
+    let attached: Attached = Rc::new(RefCell::new(kept));
+    let (list, error) = (el("div", ""), el("p", "error"));
+    let picker = el("input", "");
+    attr(&picker, "type", "file");
+    attr(&picker, "multiple", "");
+    attr(&picker, "accept", ".pdf,.docx,.txt,.md,.csv,.json,.log");
+    attr(&picker, "aria-label", "Tambah file ke folder");
+    let choose = button("", "+ Tambah file (PDF, Word, teks)");
+    picker.set_hidden(true);
+    let open = picker.clone();
+    click(&choose, move || open.click());
+    draw_folder_files(&list, attached.clone());
+    let (node, target, files, message, save) = (picker.clone(), list.clone(), attached.clone(), error.clone(), save_row.clone());
+    on(&picker, "change", move |_: Event| {
+        let input: &HtmlInputElement = node.unchecked_ref();
+        let chosen = file_list(input.files());
+        input.set_value("");
+        let (target, files, message, save) = (target.clone(), files.clone(), message.clone(), save.clone());
+        message.set_text_content(None);
+        // Save waits until the files are read.
+        let ok: Option<HtmlElement> = save.query_selector("[value=ok]").ok().flatten().map(JsCast::unchecked_into);
+        if let Some(ok) = &ok {
+            set(ok, "disabled", true);
+        }
+        spawn_local(async move {
+            for file in chosen {
+                match files::read(file).await {
+                    Ok((data, _)) if data.get("text").is_some() => files.borrow_mut().push(data),
+                    Ok(_) => message.set_text_content(Some("Folder hanya menerima file berisi teks.")),
+                    Err(err) => message.set_text_content(Some(&err)),
+                }
+                draw_folder_files(&target, files.clone());
+            }
+            if let Some(ok) = ok {
+                set(&ok, "disabled", false);
+            }
+        });
+    });
+    let box_ = el("div", "");
+    add(&box_, &[&text("p", "", "File acuan, dibaca model di semua chat folder ini"), &list, &choose, &picker, &error]);
+    (attached, box_)
+}
+fn draw_folder_files(list: &HtmlElement, files: Attached) {
+    let chips: Vec<HtmlElement> = files.borrow().iter().enumerate().map(|(i, f)| {
+        let (files, target) = (files.clone(), list.clone());
+        let remove = Box::new(move || {
+            if i < files.borrow().len() {
+                files.borrow_mut().remove(i);
+            }
+            draw_folder_files(&target, files.clone());
+        });
+        file_chip(str_of(f, "name"), None, Some(remove))
+    }).collect();
+    fill(list, &chips);
+}
+
 fn folder_menu(folder: Value) {
     attempt(async move {
         let name = str_of(&folder, "name").to_string();
-        match menu(&name, &[item("edit", "Edit nama dan instructions", false), item("delete", "Delete folder", true)]).await.as_deref() {
+        match menu(&name, &[item("edit", "Edit nama, instructions, dan file", false), item("delete", "Delete folder", true)]).await.as_deref() {
             Some("edit") => edit_folder(folder.clone()).await?,
             Some("delete") if confirm_delete(&format!("Delete folder \"{name}\"?"), "Chat di dalamnya tidak ikut deleted, tapi pindah ke Recents.").await => {
                 call("DELETE", &format!("/api/folders/{}", str_of(&folder, "id")), None).await?;
@@ -399,6 +466,22 @@ fn chat_menu(chat: Value) {
         draw_header();
         Ok(())
     });
+}
+
+// "qwen3.8-9b-distill-..." becomes "Qwen3.8 9B"; other names are shown as they are.
+fn short_model(id: &str) -> String {
+    let name = id.rsplit('/').next().unwrap_or(id);
+    let mut parts = name.split('-');
+    let family = parts.next().unwrap_or_default();
+    let size = parts.find(|p| p.len() > 1 && p.ends_with(['b', 'B']) && p[..p.len() - 1].chars().all(|c| c.is_ascii_digit() || c == '.'));
+    match size {
+        Some(size) => {
+            let mut letters = family.chars();
+            let family: String = letters.next().map(|c| c.to_ascii_uppercase()).into_iter().chain(letters).collect();
+            format!("{family} {}", size.to_ascii_uppercase())
+        }
+        None => name.to_string(),
+    }
 }
 
 async fn pick_model() -> Result<(), Error> {
@@ -669,20 +752,15 @@ fn message_node(message: &Value, last: bool) -> HtmlElement {
     article
 }
 
-// Starting points for daily use. The first two also open the file picker.
-const STARTERS: [(&str, &str, bool); 3] = [
-    ("Review dokumen", "Tolong review dokumen ini. Sebutkan poin utama, yang kurang jelas, dan saran perbaikan.", true),
-    ("Assess gambar", "Tolong assess gambar ini. Jelaskan apa yang terlihat, masalahnya, dan saran kamu.", true),
-    ("Rapikan tulisan", "Tolong rapikan tulisan ini supaya jelas dan singkat:\n\n", false),
-];
+// The prompt library: starting points for daily use, edited by the owner.
 fn starters() -> HtmlElement {
     let row = el("div", "starters");
-    for (label, prompt, pick) in STARTERS {
-        let node = button("", label);
+    for prompt in state(|s| s.prompts.clone()) {
+        let node = button("", str_of(&prompt, "title"));
         click(&node, move || {
-            input().set_value(prompt);
+            input().set_value(str_of(&prompt, "text"));
             grow();
-            if pick {
+            if prompt["pick"] == true {
                 get("picker").click();
             } else {
                 let _ = input().focus();
@@ -690,7 +768,52 @@ fn starters() -> HtmlElement {
         });
         add(&row, &[&node]);
     }
+    let manage = button("manage", "Atur prompt");
+    click(&manage, || attempt(manage_prompts()));
+    add(&row, &[&manage]);
     row
+}
+async fn save_prompts(list: Vec<Value>) -> Result<(), Error> {
+    call("POST", "/api/prompts", Some(&json!({ "prompts": list }))).await?;
+    load_library().await?;
+    draw();
+    Ok(())
+}
+async fn manage_prompts() -> Result<(), Error> {
+    let mut list = state(|s| s.prompts.clone());
+    let mut items: Vec<_> = list.iter().enumerate().map(|(i, p)| item(&i.to_string(), str_of(p, "title"), false)).collect();
+    items.push(item("new", "+ Prompt baru", false));
+    let Some(choice) = menu("Atur prompt", &items).await else { return Ok(()) };
+    let index = choice.parse::<usize>().ok().filter(|i| *i < list.len());
+    let old = index.map_or(Value::Null, |i| list[i].clone());
+    let title = field("input", str_of(&old, "title"), 60);
+    attr(&title, "required", "");
+    let content = field("textarea", str_of(&old, "text"), 4000);
+    attr(&content, "required", "");
+    let pick = el("input", "");
+    attr(&pick, "type", "checkbox");
+    set(&pick, "checked", old["pick"] == true);
+    let check = el("label", "row-check");
+    add(&check, &[&pick, &text("span", "", "Langsung pilih file")]);
+    let row = actions("Save", false);
+    if index.is_some() {
+        let delete = text("button", "danger", "Delete");
+        attr(&delete, "value", "delete");
+        attr(&delete, "formnovalidate", "");
+        let _ = row.prepend_with_node_1(&delete);
+    }
+    let head = if index.is_some() { "Edit prompt" } else { "Prompt baru" };
+    let answer = dialog(&[heading(head), labelled("Judul tombol", &title), labelled("Isi prompt", &content), check, row]).await;
+    let new = json!({ "title": value_of(&title), "text": value_of(&content), "pick": prop(&pick, "checked") == JsValue::TRUE });
+    match (answer.as_deref(), index) {
+        (Some("ok"), Some(i)) => list[i] = new,
+        (Some("ok"), None) => list.push(new),
+        (Some("delete"), Some(i)) => {
+            list.remove(i);
+        }
+        _ => return Ok(()),
+    }
+    save_prompts(list).await
 }
 fn folder_name() -> Option<String> {
     state(|s| s.folders.iter().find(|f| f["id"] == s.chat["folderId"]).map(|f| str_of(f, "name").to_string()))
@@ -723,12 +846,22 @@ fn draw() {
         }
         nodes.push(article);
     }
+    // An empty chat is laid out differently: the message box sits under the heading.
+    let _ = get("chat").class_list().toggle_with_force("fresh", nodes.is_empty());
     if nodes.is_empty() {
         let empty = el("div", "empty");
         let title = folder_name().map_or("Mau bahas apa hari ini?".into(), |f| format!("Chat baru di {f}"));
-        add(&empty, &[&text("h3", "", &title),
-            &text("p", "", "Model AI di laptop rumah yang menjawab. Tombol + untuk upload gambar, PDF, Word atau teks."),
-            &starters()]);
+        let used = state(|s| s.folders.iter().find(|f| f["id"] == s.chat["folderId"])
+            .map(|f| (f["fileCount"].as_i64().unwrap_or(0), !str_of(f, "instructions").is_empty())));
+        let note = match used {
+            Some((files, instructions)) if files > 0 || instructions => format!(
+                "Chat ini memakai {}{}{} dari folder.",
+                if instructions { "instructions" } else { "" },
+                if instructions && files > 0 { " dan " } else { "" },
+                if files > 0 { format!("{files} file") } else { String::new() }),
+            _ => "Model AI di laptop rumah yang menjawab. Tombol + untuk upload gambar, PDF, Word atau teks.".into(),
+        };
+        add(&empty, &[&text("h3", "", &title), &text("p", "", &note), &starters()]);
         nodes.push(empty);
     }
     fill(&get("messages"), &nodes);
@@ -934,11 +1067,16 @@ fn thinking() -> bool {
     get("think").get_attribute("aria-pressed").as_deref() == Some("true")
 }
 
+fn show_think(on: bool) {
+    attr(&get("think"), "aria-pressed", &on.to_string());
+    get("think").set_text_content(Some(if on { "Think: on" } else { "Think: off" }));
+}
+
 async fn deliver(mut body: Value) -> Result<(), Error> {
     let mine = view();
     if chat_id().is_none() {
         let source = body["content"].as_str().filter(|c| !c.is_empty())
-            .or_else(|| body["files"][0]["name"].as_str()).unwrap_or("New chat");
+            .or_else(|| body["files"][0]["name"].as_str()).unwrap_or("Chat baru");
         let title: String = source.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
         let folder = state(|s| s.chat["folderId"].clone());
         let created = call("POST", "/api/chats", Some(&json!({ "title": title, "folderId": folder }))).await?;
@@ -1029,7 +1167,9 @@ async fn check_status() {
     }
     match call("GET", "/api/status", None).await {
         Ok(status) => {
-            get("model").set_text_content(status["model"].as_str());
+            let model = status["model"].as_str().unwrap_or_default();
+            get("model").set_text_content(Some(&short_model(model)));
+            attr(&get("model"), "title", model);
             let online = status["online"] == true;
             set_status(if online { "ok" } else { "bad" }, if online { "Laptop online" } else { "LM Studio belum jalan" });
         }
@@ -1072,11 +1212,11 @@ fn wire() {
         e.prevent_default();
         compose();
     });
-    attr(&get("think"), "aria-pressed", &(store(THINK).as_deref() == Some("true")).to_string());
+    show_think(store(THINK).as_deref() == Some("true"));
     click(&get("think"), || {
         let next = (!thinking()).to_string();
-        attr(&get("think"), "aria-pressed", &next);
         save(THINK, Some(&next));
+        show_think(next == "true");
     });
     on(&get("input"), "input", |_: Event| grow());
     on(&get("input"), "keydown", |e: KeyboardEvent| {
