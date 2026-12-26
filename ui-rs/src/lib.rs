@@ -40,6 +40,7 @@ struct State {
     setup: bool,
     sending: bool,
     frame: bool,
+    chart_total: bool, // the context chart shows totals instead of what each answer added
 }
 
 thread_local!(static STATE: RefCell<State> = RefCell::default());
@@ -857,11 +858,11 @@ fn draw_context() {
     const SESSION: [(&str, &str, &str); 4] = [("documents", "Dokumen", "k3"), ("images", "Gambar", "k4"), ("user", "Pesan kamu", "k6"), ("assistant", "Jawaban", "k7")];
     const SETUP: [(&str, &str, &str); 3] = [("system", "System", "k1"), ("instructions", "Instructions folder", "k2"), ("folderFiles", "File folder", "k5")];
     let context = state(|s| s.chat["context"].clone());
-    let (button, panel) = (get("context-button"), get("context"));
+    let (toggle, panel) = (get("context-button"), get("context"));
     let open = panel_open() && !context.is_null();
-    button.set_hidden(context.is_null());
+    toggle.set_hidden(context.is_null());
     panel.set_hidden(!open);
-    attr(&button, "aria-expanded", &open.to_string());
+    attr(&toggle, "aria-expanded", &open.to_string());
     let _ = get("app").class_list().toggle_with_force("with-context", open);
     if context.is_null() {
         return;
@@ -871,7 +872,7 @@ fn draw_context() {
     // LM Studio's own count of the last answer when there is one, else our estimate.
     let used = turns.last().copied().unwrap_or_else(|| context["estimate"].as_i64().unwrap_or(0));
     let ring = || styled("span", "ring", &format!("--used: {}%", used * 100 / limit));
-    fill(&button, &[ring(), text("span", "", &percent(used, limit))]);
+    fill(&toggle, &[ring(), text("span", "", &percent(used, limit))]);
     if !open {
         return;
     }
@@ -885,6 +886,61 @@ fn draw_context() {
     let estimate = context["estimate"].as_i64().unwrap_or(0);
     let stack = el("div", "stack");
     let mut nodes = vec![head, total, stack.clone(), text("p", "hint", source)];
+    // One box per group, as wide as its share; the biggest first.
+    let part = |key: &str| context["parts"][key].as_i64().unwrap_or(0);
+    let mut tiles = [("Dokumen", part("documents"), "k3"), ("Folder", part("folderFiles") + part("instructions"), "k5"),
+        ("Chat", part("user") + part("assistant"), "k6"), ("Gambar", part("images"), "k4"), ("System", part("system"), "k1")];
+    tiles.sort_by_key(|t| std::cmp::Reverse(t.1));
+    // Small groups share one box, so every label stays readable.
+    let (mut shown, small): (Vec<_>, Vec<_>) = tiles.iter().copied().filter(|t| t.1 > 0).partition(|t| t.1 * 100 >= estimate * 8);
+    let rest: i64 = small.iter().map(|t| t.1).sum();
+    if rest > 0 {
+        shown.push(("Lain", rest, "k1"));
+    }
+    let boxes = el("div", "tiles");
+    for (label, tokens, color) in &shown {
+        let tile = styled("div", "tile", &format!("flex-grow: {tokens}"));
+        attr(&tile, "title", &format!("{label}: {tokens} token"));
+        add(&tile, &[&el("i", color), &text("span", "", label), &text("b", "", &percent(*tokens, estimate))]);
+        add(&boxes, &[&tile]);
+    }
+    let used_title = el("h4", "");
+    add(&used_title, &[&text("span", "", "Context used")]);
+    nodes.extend([used_title, boxes]);
+    if !turns.is_empty() {
+        let totals = state(|s| s.chart_total);
+        // What each answer added; a shorter context (an edited chat) counts as nothing.
+        let added: Vec<i64> = turns.iter().enumerate().map(|(i, t)| if i == 0 { *t } else { (t - turns[i - 1]).max(0) }).collect();
+        let values = if totals { &turns } else { &added };
+        let group = el("h4", "");
+        let choice = el("span", "choice");
+        for (label, wanted) in [("Added", false), ("Total", true)] {
+            let node = button("", label);
+            attr(&node, "aria-pressed", &(totals == wanted).to_string());
+            click(&node, move || {
+                state(|s| s.chart_total = wanted);
+                draw_context();
+            });
+            add(&choice, &[&node]);
+        }
+        add(&group, &[&text("span", "", "Added over time"), &choice]);
+        // Only the newest answers fit in the panel.
+        let first = values.len().saturating_sub(32);
+        let top = values[first..].iter().copied().max().unwrap_or(1).max(1);
+        let chart = el("div", "chart");
+        attr(&chart, "role", "img");
+        attr(&chart, "aria-label", &format!("Token per jawaban, total terakhir {}", compact(used)));
+        for (i, value) in values.iter().enumerate().skip(first) {
+            let bar = styled("i", "", &format!("height: {}%", value * 100 / top));
+            attr(&bar, "title", &format!("Jawaban {}: {value} token", i + 1));
+            add(&chart, &[&bar]);
+        }
+        let peak = added.iter().skip(1).copied().max().unwrap_or(0);
+        let caption = el("div", "caption");
+        add(&caption, &[&text("span", "", &format!("#1 · {}", compact(turns[0]))), &text("span", "", &format!("peak +{}", compact(peak))),
+            &text("span", "", &format!("#{} · {}", turns.len(), compact(used)))]);
+        nodes.extend([group, chart, caption]);
+    }
     for (title, rows) in [("Chat ini", &SESSION[..]), ("Setup", &SETUP[..])] {
         let value = |key: &str| context["parts"][key].as_i64().unwrap_or(0);
         let sum: i64 = rows.iter().map(|r| value(r.0)).sum();
@@ -898,25 +954,11 @@ fn draw_context() {
             }
             add(&stack, &[&styled("i", color, &format!("width: {:.2}%", tokens as f64 * 100.0 / limit as f64))]);
             let row = el("div", "usage");
-            add(&row, &[&el("i", color), &text("span", "", label), &text("b", "", &compact(tokens)), &text("span", "", &percent(tokens, estimate))]);
+            let meter = el("em", "");
+            add(&meter, &[&styled("u", color, &format!("width: {}%", tokens * 100 / estimate.max(1)))]);
+            add(&row, &[&el("i", color), &text("span", "", label), &meter, &text("b", "", &compact(tokens)), &text("span", "", &percent(tokens, estimate))]);
             nodes.push(row);
         }
-    }
-    if !turns.is_empty() {
-        let group = el("h4", "");
-        add(&group, &[&text("span", "", "Per jawaban")]);
-        // Only the newest answers fit in the panel.
-        let shown = &turns[turns.len().saturating_sub(32)..];
-        let top = shown.iter().copied().max().unwrap_or(1).max(1);
-        let chart = el("div", "chart");
-        attr(&chart, "role", "img");
-        attr(&chart, "aria-label", &format!("Token terpakai setelah tiap jawaban, terakhir {}", compact(used)));
-        for (i, total) in shown.iter().enumerate() {
-            let bar = styled("i", "", &format!("height: {}%", total * 100 / top));
-            attr(&bar, "title", &format!("Jawaban {}: {} token", turns.len() - shown.len() + i + 1, total));
-            add(&chart, &[&bar]);
-        }
-        nodes.extend([group, chart, text("p", "hint", &format!("#1: {} · #{}: {}", compact(turns[0]), turns.len(), compact(used)))]);
     }
     fill(&panel, &nodes);
 }

@@ -162,7 +162,17 @@ dialog .menu button:hover { background: var(--bg); }
 .total span:last-child { color: var(--soft); }
 .stack { display: flex; height: 8px; margin-top: 8px; border-radius: 4px; overflow: hidden; background: var(--line); }
 .stack i { display: block; min-width: 2px; }
-.usage { display: grid; grid-template-columns: 10px 1fr auto 44px; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.tiles { display: flex; gap: 4px; height: 68px; }
+.tile { flex-basis: 0; min-width: 58px; display: flex; flex-direction: column; justify-content: space-between; padding: 6px; overflow: hidden;
+  background: var(--card); border: 1px solid var(--line); border-radius: 8px; font-size: 11px; line-height: 1.2; }
+.tile i { width: 100%; height: 3px; border-radius: 2px; flex: none; }
+.tile span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+.choice button { min-height: 30px; padding: 0 8px; font-size: 13px; color: var(--soft); }
+.choice button[aria-pressed=true] { color: var(--ink); background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.caption { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12px; color: var(--soft); }
+.usage em { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.usage em u { display: block; height: 100%; }
+.usage { display: grid; grid-template-columns: 10px 1fr 40px auto 36px; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .usage i { width: 10px; height: 10px; border-radius: 3px; }
 .usage b { font-variant-numeric: tabular-nums; }
 .usage span:last-child { color: var(--soft); text-align: right; font-size: 13px; }
