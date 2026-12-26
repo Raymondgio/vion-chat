@@ -36,6 +36,10 @@ misalnya di disk kedua, bisa diisi di `data/config.json` sebagai `"backupDir"`. 
 delete `vion-chat.db-wal` dan `vion-chat.db-shm` di `data/`, copy satu file backup menjadi `data/vion-chat.db`,
 lalu `server\install.ps1`.
 
+Account kedua: tiap account punya chat, folder, dan prompt sendiri. Buat (atau ganti password-nya) dari laptop,
+password diketik saat diminta supaya tidak tersimpan di history: `Read-Host 'Password' | bin\vion-chat.exe add-user <nama>`.
+Pemilik laptop tetap bisa membuka database, jadi isinya tidak rahasia dari pemilik.
+
 Lupa password: jalankan `server\stop.ps1`, lalu `bin\vion-chat.exe reset-password`, lalu `server\install.ps1`,
 dan buka http://localhost:8787. Chat tidak ikut deleted.
 

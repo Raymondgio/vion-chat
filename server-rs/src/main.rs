@@ -71,10 +71,26 @@ async fn main() {
     let root = root();
     let data = env("VION_CHAT_DATA").map(PathBuf::from).unwrap_or_else(|| root.join("data"));
     std::fs::create_dir_all(&data).expect("cannot create the data folder");
-    // Forgotten password: clears the login, so it can be made again on the laptop. Chats stay.
-    if std::env::args().any(|a| a == "reset-password") {
+    // Another account, or a new password for one: the password comes in on the input, never as an argument.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "add-user") {
+        let mut password = String::new();
+        std::io::stdin().read_line(&mut password).expect("cannot read the password");
         let db = db::open(&data.join("vion-chat.db")).expect("cannot open the database");
-        db.execute_batch("DELETE FROM settings WHERE key IN ('password', 'username'); DELETE FROM sessions")
+        let username = args.get(2).map_or("", String::as_str);
+        match http::add_user(&db, username, password.trim_start_matches('\u{feff}').trim_end_matches(['\r', '\n'])) {
+            Ok(message) => println!("{message}"),
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    // Forgotten password: clears the owner's login, so it can be made again on the laptop. Chats stay.
+    if args.iter().any(|a| a == "reset-password") {
+        let db = db::open(&data.join("vion-chat.db")).expect("cannot open the database");
+        db.execute_batch("DELETE FROM users WHERE id = 1; DELETE FROM sessions WHERE user_id = 1")
             .expect("cannot clear the login");
         println!("Login dihapus. Buka http://localhost:8787 untuk membuat yang baru.");
         return;

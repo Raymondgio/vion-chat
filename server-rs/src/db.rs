@@ -28,8 +28,26 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     for column in ["prompt_tokens", "answer_tokens"] {
         let _ = db.execute(&format!("ALTER TABLE messages ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"), []);
     }
+    // Added later: more than one account. Each has its own chats, folders and prompts.
+    // Everything that existed before belongs to account 1, the laptop's owner.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS users (
+           id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password TEXT NOT NULL);",
+    )?;
+    for table in ["sessions", "folders", "chats"] {
+        let _ = db.execute(&format!("ALTER TABLE {table} ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1"), []);
+    }
+    db.execute_batch(
+        "BEGIN;
+         INSERT OR IGNORE INTO users (id, username, password)
+           SELECT 1, coalesce((SELECT value FROM settings WHERE key = 'username'), ''), value FROM settings WHERE key = 'password';
+         DELETE FROM settings WHERE key IN ('username', 'password');
+         COMMIT;",
+    )?;
     Ok(db)
 }
+
+pub const OWNER: i64 = 1;
 
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -44,7 +62,7 @@ pub fn set_setting(db: &Connection, key: &str, value: &str) -> rusqlite::Result<
 }
 
 pub fn has_password(db: &Connection) -> bool {
-    setting(db, "password").is_some()
+    db.query_row("SELECT 1 FROM users WHERE id = ?", [OWNER], |_| Ok(())).is_ok()
 }
 
 const BACKUPS: usize = 7;

@@ -4,7 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 const PORT = 18787;
 const LM_PORT = 18788;
@@ -55,6 +55,10 @@ test.before(async () => {
   await new Promise((r) => child.stdout.once('data', r));
 });
 test.after(() => { child.kill(); lm.close(); lm.closeAllConnections(); });
+const addUser = (name, password) => {
+  const built = path.resolve('server-rs/target/release', process.platform === 'win32' ? 'vion-chat.exe' : 'vion-chat');
+  return spawnSync(process.env.SERVER_BIN || built, ['add-user', name], { env: { ...process.env, VION_CHAT_DATA: data }, input: `${password}\r\n`, encoding: 'utf8' });
+};
 
 test('setup works only from the laptop, and only once', async () => {
   const password = 'kata-sandi-panjang';
@@ -257,4 +261,37 @@ test('a chat reports how much of the context it uses', async () => {
 test('logout of all devices ends every session', async () => {
   await api('POST', '/api/logout', { all: true });
   assert.equal((await api('GET', '/api/library')).status, 401);
+});
+
+// Last: it logs in as other accounts.
+test('a second account sees nothing of the first, and cannot reach it by id', async () => {
+  token = (await api('POST', '/api/login', { username: 'budi', password: 'sandi-baru-panjang' }, { 'x-forwarded-for': '7.7.7.7' })).body.token;
+  const chat = await newChat();
+  const folder = (await api('POST', '/api/folders', { name: 'Rahasia', instructions: '' })).body.id;
+  await api('POST', '/api/prompts', { prompts: [{ title: 'Punyaku', text: 'x', pick: false }] });
+  const owner = token;
+  assert.ok(chat && folder);
+
+  assert.notEqual(addUser('Sari', 'pendek').status, 0);
+  assert.equal(addUser('Sari', 'password-kedua-panjang').status, 0);
+  token = '';
+  assert.equal((await api('POST', '/api/login', { username: 'sari', password: 'salah-sekali-ini' })).status, 401);
+  const login = await api('POST', '/api/login', { username: 'sari', password: 'password-kedua-panjang' });
+  assert.equal(login.status, 200);
+  token = login.body.token;
+
+  const library = (await api('GET', '/api/library')).body;
+  assert.deepEqual([library.chats, library.folders], [[], []]);
+  assert.ok(!library.prompts.some((p) => p.title === 'Punyaku'));
+  for (const [method, url, body] of [['GET', `/api/chats/${chat}`], ['PATCH', `/api/chats/${chat}`, { title: 'x' }], ['DELETE', `/api/chats/${chat}`],
+    ['POST', `/api/chats/${chat}/send`, { content: 'hai' }], ['POST', `/api/chats/${chat}/stop`], ['GET', `/api/chats/${chat}/stream`],
+    ['GET', `/api/folders/${folder}`], ['PATCH', `/api/folders/${folder}`, { name: 'x' }], ['POST', '/api/chats', { title: 'x', folderId: folder }]]) {
+    assert.equal((await api(method, url, body)).status, 404, `${method} ${url}`);
+  }
+  await api('DELETE', `/api/folders/${folder}`);
+  await api('POST', '/api/logout', { all: true });
+
+  token = owner; // logging out everywhere only ends the other account's sessions
+  const mine = (await api('GET', '/api/library')).body;
+  assert.ok(mine.chats.some((c) => c.id === chat) && mine.folders.some((f) => f.id === folder));
 });

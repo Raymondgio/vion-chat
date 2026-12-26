@@ -53,13 +53,14 @@ fn uuid() -> String {
 }
 
 // The same scrypt settings as the Node version (N=16384, r=8, p=1), so old passwords keep working.
+fn scrypt_key(password: &str, salt: &[u8]) -> Vec<u8> {
+    let params = scrypt::Params::new(14, 8, 1, 32).expect("scrypt settings");
+    let mut key = vec![0; 32];
+    scrypt::scrypt(password.as_bytes(), salt, &params, &mut key).expect("scrypt");
+    key
+}
 async fn derive(password: String, salt: Vec<u8>) -> Vec<u8> {
-    tokio::task::spawn_blocking(move || {
-        let params = scrypt::Params::new(14, 8, 1, 32).expect("scrypt settings");
-        let mut key = vec![0; 32];
-        scrypt::scrypt(password.as_bytes(), &salt, &params, &mut key).expect("scrypt");
-        key
-    }).await.expect("scrypt task")
+    tokio::task::spawn_blocking(move || scrypt_key(&password, &salt)).await.expect("scrypt task")
 }
 
 fn check_new_password(value: &Value) -> Result<&str> {
@@ -69,31 +70,71 @@ fn check_new_password(value: &Value) -> Result<&str> {
     }
 }
 
-async fn save_login(app: &App, username: &Value, password: &Value) -> Result<()> {
+fn stored(salt: &[u8], key: &[u8]) -> String {
+    format!("{}:{}", hex(salt), hex(key))
+}
+
+// First-time setup on the laptop: the owner's account.
+async fn save_owner(app: &App, username: &Value, password: &Value) -> Result<()> {
     let username = name(username, "Username")?;
     let password = check_new_password(password)?.to_string();
     let salt = random::<16>().to_vec();
     let key = derive(password, salt.clone()).await;
     let db = app.db.lock().unwrap();
-    db::set_setting(&db, "password", &format!("{}:{}", hex(&salt), hex(&key)))?;
-    db::set_setting(&db, "username", &username)?;
-    db.execute("DELETE FROM sessions", [])?;
+    db.execute("INSERT INTO users (id, username, password) VALUES (?, ?, ?)", params![db::OWNER, username, stored(&salt, &key)])?;
+    db.execute("DELETE FROM sessions WHERE user_id = ?", [db::OWNER])?;
     Ok(())
 }
 
-async fn check_password(app: &App, password: &Value) -> bool {
-    let row = db::setting(&app.db.lock().unwrap(), "password");
-    let (Some(row), Some(password)) = (row, password.as_str()) else { return false };
-    if password.encode_utf16().count() > 200 {
-        return false;
-    }
-    let Some((salt, key)) = row.split_once(':') else { return false };
-    let (salt, key) = (unhex(salt), unhex(key));
-    let found = derive(password.to_string(), salt).await;
-    found.len() == key.len() && found.iter().zip(&key).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
+// Changes one account's password and logs that account out everywhere.
+async fn set_password(app: &App, user: i64, password: &Value) -> Result<()> {
+    let password = check_new_password(password)?.to_string();
+    let salt = random::<16>().to_vec();
+    let key = derive(password, salt.clone()).await;
+    let db = app.db.lock().unwrap();
+    db.execute("UPDATE users SET password = ? WHERE id = ?", params![stored(&salt, &key), user])?;
+    db.execute("DELETE FROM sessions WHERE user_id = ?", [user])?;
+    Ok(())
 }
 
-fn new_session(db: &Connection) -> Result<String> {
+// `vion-chat add-user <name>` on the laptop: a new account, or a new password for an existing one.
+pub fn add_user(db: &Connection, username: &str, password: &str) -> std::result::Result<String, String> {
+    let message = |f: Fail| f.1;
+    let username = name(&Value::from(username), "Username").map_err(message)?;
+    let password = Value::from(password);
+    let password = check_new_password(&password).map_err(message)?;
+    let salt = random::<16>();
+    let row = stored(&salt, &scrypt_key(password, &salt));
+    let failed = |e: rusqlite::Error| e.to_string();
+    if !db::has_password(db) {
+        return Err("Buat dulu login pemilik di http://localhost:8787.".into());
+    }
+    let existing: Option<i64> = db.query_row("SELECT id FROM users WHERE username = ?", [&username], |r| r.get(0)).optional().map_err(failed)?;
+    match existing {
+        Some(id) => {
+            db.execute("UPDATE users SET password = ? WHERE id = ?", params![row, id]).map_err(failed)?;
+            db.execute("DELETE FROM sessions WHERE user_id = ?", [id]).map_err(failed)?;
+            Ok(format!("Password account {username} diganti."))
+        }
+        None => {
+            db.execute("INSERT INTO users (username, password) VALUES (?, ?)", params![username, row]).map_err(failed)?;
+            Ok(format!("Account {username} dibuat."))
+        }
+    }
+}
+
+// `row` is the stored "salt:key". Without one, the same work is done, so a wrong name is not faster.
+async fn check_password(row: Option<String>, password: &Value) -> bool {
+    let Some(password) = password.as_str().filter(|p| p.encode_utf16().count() <= 200) else { return false };
+    let known = row.is_some();
+    let row = row.unwrap_or_default();
+    let (salt, key) = row.split_once(':').unwrap_or_default();
+    let (salt, key) = (unhex(salt), unhex(key));
+    let found = derive(password.to_string(), salt).await;
+    known && found.len() == key.len() && found.iter().zip(&key).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
+}
+
+fn new_session(db: &Connection, user: i64) -> Result<String> {
     use std::fmt::Write;
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut token = String::new();
@@ -101,21 +142,23 @@ fn new_session(db: &Connection) -> Result<String> {
         let _ = token.write_char(ALPHABET[(byte & 63) as usize] as char);
     }
     db.execute("DELETE FROM sessions WHERE last_used < ?", [db::now() - SESSION_MS])?;
-    db.execute("INSERT INTO sessions VALUES (?, ?)", params![hex(&Sha256::digest(&token)), db::now()])?;
+    db.execute("INSERT INTO sessions (hash, last_used, user_id) VALUES (?, ?, ?)", params![hex(&Sha256::digest(&token)), db::now(), user])?;
     Ok(token)
 }
 
-fn require_session(app: &App, headers: &HeaderMap) -> Result<String> {
+fn require_session(app: &App, headers: &HeaderMap) -> Result<(String, i64)> {
     let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
     let db = app.db.lock().unwrap();
     if let Some(token) = token {
         let hash = hex(&Sha256::digest(token));
-        let used: Option<i64> = db.query_row("SELECT last_used FROM sessions WHERE hash = ?", [&hash], |r| r.get(0)).optional()?;
-        if let Some(used) = used.filter(|u| *u >= db::now() - SESSION_MS) {
+        // The join also ends the sessions of an account that no longer exists.
+        let used: Option<(i64, i64)> = db.query_row("SELECT sessions.last_used, users.id FROM sessions JOIN users ON users.id = sessions.user_id WHERE hash = ?",
+            [&hash], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        if let Some((used, user)) = used.filter(|u| u.0 >= db::now() - SESSION_MS) {
             if db::now() - used > 3_600_000 {
                 db.execute("UPDATE sessions SET last_used = ? WHERE hash = ?", params![db::now(), hash])?;
             }
-            return Ok(hash);
+            return Ok((hash, user));
         }
     }
     fail(401, "Silakan login dulu.")
@@ -154,12 +197,13 @@ fn name(value: &Value, label: &str) -> Result<String> {
     }
     Ok(result)
 }
-fn folder_id(db: &Connection, value: &Value) -> Result<Option<String>> {
+// Chats and folders of another account are "not found".
+fn folder_id(db: &Connection, user: i64, value: &Value) -> Result<Option<String>> {
     if value.is_null() {
         return Ok(None);
     }
     let id = value.as_str().unwrap_or_default();
-    let found = db.query_row("SELECT 1 FROM folders WHERE id = ?", [id], |_| Ok(())).optional()?;
+    let found = db.query_row("SELECT 1 FROM folders WHERE id = ? AND user_id = ?", params![id, user], |_| Ok(())).optional()?;
     if found.is_none() {
         return fail(404, "Folder tidak ditemukan.");
     }
@@ -169,8 +213,8 @@ struct Chat {
     title: String,
     folder: Option<String>,
 }
-fn get_chat(db: &Connection, id: &str) -> Result<Chat> {
-    let chat = db.query_row("SELECT title, folder_id FROM chats WHERE id = ?", [id], |r| Ok(Chat { title: r.get(0)?, folder: r.get(1)? })).optional()?;
+fn get_chat(db: &Connection, user: i64, id: &str) -> Result<Chat> {
+    let chat = db.query_row("SELECT title, folder_id FROM chats WHERE id = ? AND user_id = ?", params![id, user], |r| Ok(Chat { title: r.get(0)?, folder: r.get(1)? })).optional()?;
     chat.ok_or_else(|| Fail(404, "Chat tidak ditemukan.".into()))
 }
 fn jpeg(value: &Value, max: usize) -> Result<String> {
@@ -236,8 +280,12 @@ fn default_prompts() -> Value {
         prompt("Rapikan tulisan", "Tolong rapikan tulisan ini supaya jelas dan singkat:\n\n", false),
     ])
 }
-fn prompts(db: &Connection) -> Value {
-    db::setting(db, "prompts").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_else(default_prompts)
+// The owner keeps the key used before there were accounts.
+fn prompts_key(user: i64) -> String {
+    if user == db::OWNER { "prompts".into() } else { format!("prompts:{user}") }
+}
+fn prompts(db: &Connection, user: i64) -> Value {
+    db::setting(db, &prompts_key(user)).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_else(default_prompts)
 }
 fn read_prompts(value: &Value) -> Result<Value> {
     let Some(list) = value.as_array().filter(|l| l.len() <= 30) else { return fail(400, "Maksimal 30 prompt.") };
@@ -267,18 +315,18 @@ fn is_local(app: &App, headers: &HeaderMap) -> bool {
     !headers.contains_key("x-forwarded-for") && (host == format!("localhost:{port}") || host == format!("127.0.0.1:{port}"))
 }
 
-fn library(db: &Connection) -> Result<Value> {
-    let folders = db.prepare("SELECT id, name, instructions, json_array_length(files) FROM folders ORDER BY name COLLATE NOCASE")?
-        .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "instructions": r.get::<_, String>(2)?, "fileCount": r.get::<_, i64>(3)? })))?
+fn library(db: &Connection, user: i64) -> Result<Value> {
+    let folders = db.prepare("SELECT id, name, instructions, json_array_length(files) FROM folders WHERE user_id = ? ORDER BY name COLLATE NOCASE")?
+        .query_map([user], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "instructions": r.get::<_, String>(2)?, "fileCount": r.get::<_, i64>(3)? })))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let chats = db.prepare("SELECT id, folder_id, title, updated FROM chats ORDER BY updated DESC")?
-        .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "folderId": r.get::<_, Option<String>>(1)?, "title": r.get::<_, String>(2)?, "updated": r.get::<_, i64>(3)? })))?
+    let chats = db.prepare("SELECT id, folder_id, title, updated FROM chats WHERE user_id = ? ORDER BY updated DESC")?
+        .query_map([user], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "folderId": r.get::<_, Option<String>>(1)?, "title": r.get::<_, String>(2)?, "updated": r.get::<_, i64>(3)? })))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(json!({ "folders": folders, "chats": chats, "prompts": prompts(db) }))
+    Ok(json!({ "folders": folders, "chats": chats, "prompts": prompts(db, user) }))
 }
 
-fn show_chat(app: &App, db: &Connection, id: &str) -> Result<Value> {
-    let chat = get_chat(db, id)?;
+fn show_chat(app: &App, db: &Connection, user: i64, id: &str) -> Result<Value> {
+    let chat = get_chat(db, user, id)?;
     let messages = db.prepare("SELECT id, role, content, think, files, error FROM messages WHERE chat_id = ? ORDER BY id")?
         .query_map([id], |r| {
             let files: Vec<Value> = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
@@ -307,9 +355,9 @@ fn show_chat(app: &App, db: &Connection, id: &str) -> Result<Value> {
 }
 
 // Send a message. With `from`, that message and everything after it is replaced (Edit and Retry).
-fn send(app: &Arc<App>, id: &str, body: &Value) -> Result<Value> {
+fn send(app: &Arc<App>, user: i64, id: &str, body: &Value) -> Result<Value> {
     let db = app.db.lock().unwrap();
-    get_chat(&db, id)?;
+    get_chat(&db, user, id)?;
     if app.running.lock().unwrap().contains_key(id) {
         return fail(409, "VION masih menjawab di chat ini.");
     }
@@ -363,8 +411,8 @@ fn send(app: &Arc<App>, id: &str, body: &Value) -> Result<Value> {
 }
 
 // First event is everything written so far, then the live pieces.
-fn follow(app: &App, id: &str) -> Result<Response> {
-    get_chat(&app.db.lock().unwrap(), id)?;
+fn follow(app: &App, user: i64, id: &str) -> Result<Response> {
+    get_chat(&app.db.lock().unwrap(), user, id)?;
     let (sender, mut receiver) = mpsc::unbounded_channel::<Value>();
     match app.running.lock().unwrap().get(id) {
         Some(job) => {
@@ -432,7 +480,7 @@ async fn api(app: &Arc<App>, request: Request) -> Result<Response> {
     if !open && !ROUTES.contains(&route.as_str()) {
         return fail(404, "Tidak ditemukan.");
     }
-    let session = if open { String::new() } else { require_session(app, &head.headers)? };
+    let (session, user) = if open { Default::default() } else { require_session(app, &head.headers)? };
     let body = if head.method == Method::GET { json!({}) } else { read_body(body).await? };
     let done = json!({});
     let result = match route.as_str() {
@@ -444,24 +492,27 @@ async fn api(app: &Arc<App>, request: Request) -> Result<Response> {
             if db::has_password(&app.db.lock().unwrap()) || !is_local(app, &head.headers) {
                 return fail(403, "Password hanya bisa dibuat dari laptop.");
             }
-            save_login(app, &body["username"], &body["password"]).await?;
-            json!({ "token": new_session(&app.db.lock().unwrap())? })
+            save_owner(app, &body["username"], &body["password"]).await?;
+            json!({ "token": new_session(&app.db.lock().unwrap(), db::OWNER)? })
         }
         "POST login" => {
-            let check = async {
-                let password = check_password(app, &body["password"]).await;
-                let expected = db::setting(&app.db.lock().unwrap(), "username").unwrap_or_default();
-                password && body["username"].as_str().is_some_and(|u| u.trim().to_lowercase() == expected.to_lowercase())
+            let username = body["username"].as_str().unwrap_or_default().trim().to_lowercase();
+            let found: Option<(i64, String)> = {
+                let db = app.db.lock().unwrap();
+                let mut query = db.prepare("SELECT id, username, password FROM users")?;
+                let users = query.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                users.into_iter().find(|u| u.1.to_lowercase() == username).map(|u| (u.0, u.2))
             };
-            if !limited(app, &client_ip(&head.headers), check).await? {
-                return fail(401, "Username atau password salah.");
-            }
-            json!({ "token": new_session(&app.db.lock().unwrap())? })
+            let check = check_password(found.as_ref().map(|f| f.1.clone()), &body["password"]);
+            let ok = limited(app, &client_ip(&head.headers), check).await?;
+            let Some((id, _)) = found.filter(|_| ok) else { return fail(401, "Username atau password salah.") };
+            json!({ "token": new_session(&app.db.lock().unwrap(), id)? })
         }
         "POST logout" => {
             let db = app.db.lock().unwrap();
             if body["all"] == true {
-                db.execute("DELETE FROM sessions", [])?;
+                db.execute("DELETE FROM sessions WHERE user_id = ?", [user])?;
             } else {
                 db.execute("DELETE FROM sessions WHERE hash = ?", [&session])?;
             }
@@ -471,15 +522,15 @@ async fn api(app: &Arc<App>, request: Request) -> Result<Response> {
         "POST password" => {
             check_new_password(&body["password"])?;
             // Not 401: that would log this device out for a typo.
-            if !limited(app, &client_ip(&head.headers), check_password(app, &body["current"])).await? {
+            let row: String = app.db.lock().unwrap().query_row("SELECT password FROM users WHERE id = ?", [user], |r| r.get(0))?;
+            if !limited(app, &client_ip(&head.headers), check_password(Some(row), &body["current"])).await? {
                 return fail(400, "Password lama salah.");
             }
             if body["password"] == body["current"] {
                 return fail(400, "Password baru harus beda dari yang lama.");
             }
-            let username = db::setting(&app.db.lock().unwrap(), "username").unwrap_or_default();
-            save_login(app, &Value::String(username), &body["password"]).await?;
-            json!({ "token": new_session(&app.db.lock().unwrap())? })
+            set_password(app, user, &body["password"]).await?;
+            json!({ "token": new_session(&app.db.lock().unwrap(), user)? })
         }
         "GET status" => {
             let online = model::online(app).await;
@@ -496,28 +547,28 @@ async fn api(app: &Arc<App>, request: Request) -> Result<Response> {
                 done
             }
         }
-        "GET library" => library(&app.db.lock().unwrap())?,
+        "GET library" => library(&app.db.lock().unwrap(), user)?,
         "POST prompts" => {
             let list = read_prompts(&body["prompts"])?;
-            db::set_setting(&app.db.lock().unwrap(), "prompts", &list.to_string())?;
+            db::set_setting(&app.db.lock().unwrap(), &prompts_key(user), &list.to_string())?;
             done
         }
         "GET folders/:id" => {
             let db = app.db.lock().unwrap();
-            folder_id(&db, &json!(id))?;
+            folder_id(&db, user, &json!(id))?;
             let files: String = db.query_row("SELECT files FROM folders WHERE id = ?", [id], |r| r.get(0))?;
             json!({ "files": serde_json::from_str::<Value>(&files).unwrap_or_else(|_| json!([])) })
         }
         "POST folders" => {
             let db = app.db.lock().unwrap();
             let new = uuid();
-            db.execute("INSERT INTO folders (id, name, instructions, created, files) VALUES (?, ?, ?, ?, ?)", params![new, name(&body["name"], "Nama folder")?,
-                text(body.get("instructions").filter(|v| !v.is_null()).unwrap_or(&json!("")), 20_000, "Instructions")?, db::now(), folder_files(&body["files"])?])?;
+            db.execute("INSERT INTO folders (id, name, instructions, created, files, user_id) VALUES (?, ?, ?, ?, ?, ?)", params![new, name(&body["name"], "Nama folder")?,
+                text(body.get("instructions").filter(|v| !v.is_null()).unwrap_or(&json!("")), 20_000, "Instructions")?, db::now(), folder_files(&body["files"])?, user])?;
             json!({ "id": new })
         }
         "PATCH folders/:id" => {
             let db = app.db.lock().unwrap();
-            folder_id(&db, &json!(id))?;
+            folder_id(&db, user, &json!(id))?;
             // Without `files` the folder keeps the ones it has.
             let files = body.get("files").map(folder_files).transpose()?;
             db.execute("UPDATE folders SET name = ?, instructions = ?, files = coalesce(?, files) WHERE id = ?", params![name(&body["name"], "Nama folder")?,
@@ -526,40 +577,42 @@ async fn api(app: &Arc<App>, request: Request) -> Result<Response> {
         }
         // Chats inside a deleted folder are kept and move to "no folder".
         "DELETE folders/:id" => {
-            app.db.lock().unwrap().execute("DELETE FROM folders WHERE id = ?", [id])?;
+            app.db.lock().unwrap().execute("DELETE FROM folders WHERE id = ? AND user_id = ?", params![id, user])?;
             done
         }
         "POST chats" => {
             let db = app.db.lock().unwrap();
             let new = uuid();
-            db.execute("INSERT INTO chats VALUES (?, ?, ?, ?)",
-                params![new, folder_id(&db, &body["folderId"])?, name(&body["title"], "Judul")?, db::now()])?;
+            db.execute("INSERT INTO chats (id, folder_id, title, updated, user_id) VALUES (?, ?, ?, ?, ?)",
+                params![new, folder_id(&db, user, &body["folderId"])?, name(&body["title"], "Judul")?, db::now(), user])?;
             json!({ "id": new })
         }
-        "GET chats/:id" => show_chat(app, &app.db.lock().unwrap(), id)?,
+        "GET chats/:id" => show_chat(app, &app.db.lock().unwrap(), user, id)?,
         "PATCH chats/:id" => {
             let db = app.db.lock().unwrap();
-            let chat = get_chat(&db, id)?;
+            let chat = get_chat(&db, user, id)?;
             let title = match body.get("title") { None => chat.title, Some(v) => name(v, "Judul")? };
-            let folder = match body.get("folderId") { None => chat.folder, Some(v) => folder_id(&db, v)? };
+            let folder = match body.get("folderId") { None => chat.folder, Some(v) => folder_id(&db, user, v)? };
             db.execute("UPDATE chats SET title = ?, folder_id = ? WHERE id = ?", params![title, folder, id])?;
             done
         }
         "DELETE chats/:id" => {
+            get_chat(&app.db.lock().unwrap(), user, id)?;
             if let Some(job) = app.running.lock().unwrap().get(id) {
                 job.abort.notify_one();
             }
             app.db.lock().unwrap().execute("DELETE FROM chats WHERE id = ?", [id])?;
             done
         }
-        "POST chats/:id/send" => send(app, id, &body)?,
+        "POST chats/:id/send" => send(app, user, id, &body)?,
         "POST chats/:id/stop" => {
+            get_chat(&app.db.lock().unwrap(), user, id)?;
             if let Some(job) = app.running.lock().unwrap().get(id) {
                 job.abort.notify_one();
             }
             done
         }
-        "GET chats/:id/stream" => return follow(app, id),
+        "GET chats/:id/stream" => return follow(app, user, id),
         _ => return fail(404, "Tidak ditemukan."),
     };
     Ok(reply(200, &result))
