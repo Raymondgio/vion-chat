@@ -39,9 +39,9 @@ Turn the public address off: `tailscale funnel --https=443 off`
 | 4 | Line in the chat where the model stops remembering | Built |
 | 5 | Copy button on code, download an answer as Word or Markdown | Built |
 
-Small laptop settings, any time:
+Laptop settings:
 - Done: logging of chat contents in the LM Studio server log is off.
-- Shorten how long the model stays in VRAM (about 9.6 GB, up to 1 hour after the last chat) if it gets in the way of other apps.
+- The model leaves VRAM 30 minutes after the last chat (the owner's choice; `ttlSeconds` in `data/config.json`).
 
 Later, only if missed in daily use: web search, voice input.
 

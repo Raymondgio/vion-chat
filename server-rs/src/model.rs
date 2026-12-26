@@ -205,7 +205,7 @@ async fn stream(app: &App, job: &Job, body: Value) -> Result<bool, String> {
 pub async fn generate(app: Arc<App>, job: Arc<Job>, chat: String, mut messages: Vec<Value>, system: String, model: String, think: bool, limit: usize) {
     messages.insert(0, json!({ "role": "system", "content": system }));
     // The default Qwen model ignores every other way of turning its reasoning off.
-    let mut body = json!({ "model": model, "messages": messages, "stream": true, "max_tokens": limit });
+    let mut body = json!({ "model": model, "messages": messages, "stream": true, "max_tokens": limit, "ttl": app.config.ttl_seconds });
     if !think {
         body["reasoning_effort"] = json!("none");
     }

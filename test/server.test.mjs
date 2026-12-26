@@ -138,6 +138,7 @@ test('Think is off unless asked for, and a cut answer says so', async () => {
   await api('POST', `/api/chats/${id}/send`, { content: 'hai' });
   await answered(id);
   assert.equal(seen.at(-1).reasoning_effort, 'none');
+  assert.equal(seen.at(-1).ttl, 1800);
   assert.match((await api('GET', `/api/chats/${id}`)).body.messages[1].error, /terpotong/);
   finish = 'stop';
   await api('POST', `/api/chats/${id}/send`, { content: 'hai', think: true });

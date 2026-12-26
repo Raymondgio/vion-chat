@@ -12,6 +12,7 @@ pub struct Config {
     pub lm_url: String,
     pub lm_token: String,
     pub model: String, // used until another one is picked in the app
+    pub ttl_seconds: usize, // LM Studio unloads a model it loaded for us after this long without a chat
     pub context_tokens: usize,
     pub answer_tokens: usize,
     pub think_tokens: usize, // answer limit when Think is on: reasoning counts too
@@ -53,6 +54,7 @@ fn config(root: &std::path::Path, data: &std::path::Path) -> Config {
         lm_url: env("LM_URL").unwrap_or_else(|| text("lmUrl", "http://127.0.0.1:1234/v1")),
         lm_token: text("lmToken", ""),
         model: text("model", "qwen3.8-9b-distill-uncensored-heretic-i1"),
+        ttl_seconds: number("ttlSeconds", 1800),
         context_tokens: number("contextTokens", 65536),
         answer_tokens: number("answerTokens", 8192),
         think_tokens: number("thinkTokens", 16384),

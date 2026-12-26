@@ -26,6 +26,9 @@ Perlu LM Studio dengan minimal satu model, dan Tailscale.
 Config opsional ada di `data/config.json`, misalnya `{ "model": "nama-model", "contextTokens": 65536 }`.
 Default lengkap ada di `server-rs/src/main.rs`.
 
+Model yang dimuat karena chat dari VION Chat keluar dari VRAM setelah 30 menit tanpa chat (`ttlSeconds`, default 1800).
+Model yang dimuat manual di LM Studio tidak ikut diatur.
+
 Ganti password: menu **⋮** di bawah sidebar (Account), lalu Ganti password.
 
 Backup: setiap hari database chat dicopy ke `%USERPROFILE%\vion-chat-backup` (7 copy terakhir). Folder lain,
