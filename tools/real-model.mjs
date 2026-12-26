@@ -1,5 +1,5 @@
 // Asks the real model in LM Studio, on a second server with empty temporary data: does it pick the right skill, and how fast?
-// Windows: node test\real-model.mjs   (skills are read from C:\vion-skills; needs the GPU)
+// Windows: node tools\real-model.mjs   (skills are read from C:\vion-skills; needs the GPU)
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { spawn } from 'node:child_process'; import crypto from 'node:crypto';
 const PORT = 18800, BASE = `http://localhost:${PORT}`, data = fs.mkdtempSync(path.join(os.tmpdir(), 'vion-test-'));
 const child = spawn(process.env.EXE || 'C:\\vion-chat\\bin\\vion-chat.exe', [], { cwd: process.env.ROOT || 'C:\\vion-chat', env: { ...process.env, PORT, VION_CHAT_DATA: data, VION_CHAT_BACKUP: path.join(data, 'b') }, stdio: 'ignore' });
