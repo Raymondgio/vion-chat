@@ -189,7 +189,7 @@ fn rows(xml: &str, strings: &[String], looks: &[Look], since_1904: bool) -> Vec<
 
 // Like the server's estimate: numbers cost one token per digit.
 pub fn tokens(text: &str) -> usize {
-    let (single, rest) = text.chars().fold((0, 0), |(s, r), c| if c.is_ascii_digit() || c == '\t' || c == '\n' { (s + 1, r) } else { (s, r + c.len_utf16()) });
+    let (single, rest) = text.chars().fold((0, 0), |(s, r), c| if c.is_ascii_digit() || "\t\n-".contains(c) { (s + 1, r) } else { (s, r + c.len_utf16()) });
     single + rest.div_ceil(3)
 }
 const SHEETS: usize = 40_000; // tokens for one workbook, well inside a 64K context
@@ -258,7 +258,12 @@ pub fn excel(data: &[u8]) -> Option<Found> {
         }
         text.push('\n');
     }
-    let note = (kept < all).then(|| format!("hanya {kept} dari {all} baris yang dibaca karena file terlalu panjang. Untuk data lengkap, upload sheet atau baris yang perlu saja."));
+    // Tested with 1,300 rows: the 9B model found the right row but misread a digit.
+    let note = if kept < all {
+        Some(format!("hanya {kept} dari {all} baris yang dibaca karena file terlalu panjang. Upload bagian yang perlu saja, dan check lagi angka penting di Excel."))
+    } else {
+        (all > 200).then(|| format!("ada {all} baris. Model bisa salah baca angka di tabel sebesar ini, jadi check lagi angka penting di Excel."))
+    };
     Some(Found { text, note })
 }
 
