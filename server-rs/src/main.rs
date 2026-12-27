@@ -48,7 +48,6 @@ fn config(root: &std::path::Path, data: &std::path::Path) -> Config {
     let json: serde_json::Value = serde_json::from_str(file.trim_start_matches('\u{feff}')).expect("data/config.json is not valid JSON");
     let text = |key: &str, default: &str| json[key].as_str().unwrap_or(default).to_string();
     let number = |key: &str, default: usize| json[key].as_u64().map_or(default, |v| v as usize);
-    let home = env("USERPROFILE").or_else(|| env("HOME")).unwrap_or_default();
     Config {
         port: env("PORT").and_then(|v| v.parse().ok()).unwrap_or(number("port", 8787) as u16),
         ui_origin: text("uiOrigin", "https://raymondgio.github.io"),
@@ -61,7 +60,7 @@ fn config(root: &std::path::Path, data: &std::path::Path) -> Config {
         think_tokens: number("thinkTokens", 16384),
         backup_dir: env("VION_CHAT_BACKUP").map(PathBuf::from).unwrap_or_else(|| match json["backupDir"].as_str() {
             Some(dir) => dir.into(),
-            None => PathBuf::from(home).join("vion-chat-backup"),
+            None => root.parent().unwrap_or(root).join("vion-chat-backup"), // next to the app's folder
         }),
         docs: root.join("docs"),
     }
@@ -83,6 +82,16 @@ async fn main() {
             Ok(message) => println!("{message}"),
             Err(message) => {
                 eprintln!("{message}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if args.get(1).is_some_and(|a| a == "backup") {
+        match db::backup_now(&data, &config(&root, &data).backup_dir) {
+            Ok(message) => println!("{message}"),
+            Err(err) => {
+                eprintln!("Backup gagal: {err}");
                 std::process::exit(1);
             }
         }

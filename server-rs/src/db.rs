@@ -67,38 +67,53 @@ pub fn has_password(db: &Connection) -> bool {
     db.query_row("SELECT 1 FROM users WHERE id = ?", [OWNER], |_| Ok(())).is_ok()
 }
 
-const BACKUPS: usize = 7;
+// ---------- backup ----------
+// All copies sit in one folder: vion-chat-2026-12-27.db every day, and
+// vion-chat-2026-12-27-before-update-2335.db made by server/install.ps1. Copies older than 7 days are deleted.
+const BACKUP_DAYS: i64 = 7;
 
-fn is_backup(name: &str) -> bool {
-    name.strip_prefix("vion-chat-").and_then(|n| n.strip_suffix(".db")).is_some_and(|day| {
-        day.len() == 10 && day.chars().all(|c| c.is_ascii_digit() || c == '-')
-    })
+fn backup_day(name: &str) -> Option<chrono::NaiveDate> {
+    name.strip_prefix("vion-chat-")?.strip_suffix(".db")?.get(..10)?.parse().ok()
+}
+
+// Copies the database as it is, also while the server is using it.
+pub fn copy(db: &Connection, dir: &Path, name: &str) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(dir)?;
+    let temp = dir.join(format!("{name}.tmp"));
+    let _ = std::fs::remove_file(&temp);
+    db.execute("VACUUM INTO ?", [temp.to_string_lossy()])?;
+    std::fs::rename(&temp, dir.join(name))?; // a half-written copy never counts as a backup
+    Ok(())
 }
 
 pub fn backup(app: &App) {
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let dir = &app.config.backup_dir;
-        let day = chrono::Local::now().format("%Y-%m-%d");
-        let file = dir.join(format!("vion-chat-{day}.db"));
-        if file.exists() {
-            return Ok(());
+        let today = chrono::Local::now().date_naive();
+        let name = format!("vion-chat-{today}.db");
+        if !dir.join(&name).exists() {
+            copy(&app.db.lock().unwrap(), dir, &name)?;
         }
-        std::fs::create_dir_all(dir)?;
-        let temp = dir.join(format!("vion-chat-{day}.db.tmp"));
-        let _ = std::fs::remove_file(&temp);
-        app.db.lock().unwrap().execute("VACUUM INTO ?", [temp.to_string_lossy()])?;
-        std::fs::rename(&temp, &file)?; // a half-written copy never counts as today's backup
-        let mut copies: Vec<_> = std::fs::read_dir(dir)?
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|n| is_backup(n))
-            .collect();
-        copies.sort();
-        for old in copies.iter().rev().skip(BACKUPS) {
-            std::fs::remove_file(dir.join(old))?;
+        for entry in std::fs::read_dir(dir)?.filter_map(Result::ok) {
+            let old = entry.file_name().to_str().and_then(backup_day).is_some_and(|day| (today - day).num_days() >= BACKUP_DAYS);
+            if old {
+                std::fs::remove_file(entry.path())?;
+            }
         }
         Ok(())
     })();
     if let Err(err) = result {
         eprintln!("{} backup failed: {err}", chrono::Utc::now().to_rfc3339());
     }
+}
+
+// `vion-chat backup` on the laptop, before an update: a copy from before the new version touches anything.
+pub fn backup_now(data: &Path, dir: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    let file = data.join("vion-chat.db");
+    if !file.exists() {
+        return Ok("Belum ada database untuk di-backup.".into());
+    }
+    let name = format!("vion-chat-{}.db", chrono::Local::now().format("%Y-%m-%d-before-update-%H%M"));
+    copy(&Connection::open(file)?, dir, &name)?;
+    Ok(format!("Backup: {}", dir.join(name).display()))
 }

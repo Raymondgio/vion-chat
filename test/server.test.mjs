@@ -47,8 +47,12 @@ const newChat = async (extra = {}) => (await api('POST', '/api/chats', { title: 
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'vion-chat-'));
 const backups = path.join(data, 'backup');
+// The local date some days ago, as in the names of the copies.
+const day = (ago) => { const d = new Date(); d.setDate(d.getDate() - ago); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-'); };
 let child;
 test.before(async () => {
+  fs.mkdirSync(backups);
+  for (const name of [`vion-chat-${day(6)}.db`, `vion-chat-${day(7)}.db`, `vion-chat-${day(30)}-before-update-0900.db`, 'catatan.db']) fs.writeFileSync(path.join(backups, name), '');
   await new Promise((r) => lm.listen(LM_PORT, '127.0.0.1', r));
   const built = path.resolve('server-rs/target/release', process.platform === 'win32' ? 'vion-chat.exe' : 'vion-chat');
   child = spawn(process.env.SERVER_BIN || built, [], {
@@ -202,10 +206,13 @@ test('the chat says from where the model still remembers', async () => {
   assert.equal(remembersFrom, messages[2].id);
 });
 
-test('a copy of the database is saved every day', () => {
+test('a copy of the database is saved every day, and older than 7 days is deleted', () => {
   const copies = fs.readdirSync(backups);
-  assert.equal(copies.length, 1);
-  assert.match(copies[0], /^vion-chat-\d{4}-\d\d-\d\d\.db$/);
+  assert.deepEqual(copies.sort(), [`vion-chat-${day(6)}.db`, 'catatan.db', `vion-chat-${day(0)}.db`].sort());
+  const built = path.resolve('server-rs/target/release', process.platform === 'win32' ? 'vion-chat.exe' : 'vion-chat');
+  const made = spawnSync(process.env.SERVER_BIN || built, ['backup'], { env: { ...process.env, VION_CHAT_DATA: data, VION_CHAT_BACKUP: backups }, encoding: 'utf8' });
+  assert.equal(made.status, 0, made.stderr);
+  assert.ok(fs.readdirSync(backups).some((c) => /-before-update-\d{4}\.db$/.test(c)));
 });
 
 test('the password can be changed; old sessions and the old password stop working', async () => {

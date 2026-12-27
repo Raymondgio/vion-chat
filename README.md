@@ -31,8 +31,8 @@ Model yang dimuat manual di LM Studio tidak ikut diatur.
 
 Ganti password: menu **⋮** di bawah sidebar (Account), lalu Ganti password.
 
-Backup: setiap hari database chat dicopy ke `%USERPROFILE%\vion-chat-backup` (7 copy terakhir). Folder lain,
-misalnya di disk kedua, bisa diisi di `data/config.json` sebagai `"backupDir"`. Restore: `server\stop.ps1`,
+Backup: setiap hari, dan sebelum setiap update, database chat dicopy ke folder `vion-chat-backup` di sebelah folder app
+(misalnya `C:\vion-chat-backup`). Copy yang lebih tua dari 7 hari otomatis deleted. Folder lain, misalnya di disk kedua, bisa diisi di `data/config.json` sebagai `"backupDir"`. Restore: `server\stop.ps1`,
 delete `vion-chat.db-wal` dan `vion-chat.db-shm` di `data/`, copy satu file backup menjadi `data/vion-chat.db`,
 lalu `server\install.ps1`.
 

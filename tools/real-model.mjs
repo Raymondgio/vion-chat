@@ -1,5 +1,5 @@
 // Asks the real model in LM Studio, on a second server with empty temporary data: does it pick the right skill, and how fast?
-// Windows: node tools\real-model.mjs   (skills are read from C:\vion-skills; needs the GPU)
+// Windows: node tools\real-model.mjs   (skills are read from data\skills; needs the GPU)
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { spawn } from 'node:child_process'; import crypto from 'node:crypto';
 const PORT = 18800, BASE = `http://localhost:${PORT}`, data = fs.mkdtempSync(path.join(os.tmpdir(), 'vion-test-'));
 const child = spawn(process.env.EXE || 'C:\\vion-chat\\bin\\vion-chat.exe', [], { cwd: process.env.ROOT || 'C:\\vion-chat', env: { ...process.env, PORT, VION_CHAT_DATA: data, VION_CHAT_BACKUP: path.join(data, 'b') }, stdio: 'ignore' });
@@ -8,7 +8,7 @@ const api = async (m, u, b) => { const r = await fetch(BASE + u, { method: m, he
 try {
   await new Promise((r) => setTimeout(r, 1500));
   token = (await api('POST', '/api/setup', { username: 'test', password: crypto.randomUUID() })).token;
-  const dir = process.env.SKILLS || 'C:\\vion-skills';
+  const dir = process.env.SKILLS || 'C:\\vion-chat\\data\\skills';
   for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.md'))) await api('POST', '/api/skills', { file: fs.readFileSync(path.join(dir, f), 'utf8'), filename: f });
   const ask = async (id, body) => {
     await api('POST', `/api/chats/${id}/send`, body);
