@@ -25,7 +25,7 @@ Reply to the owner in Indonesian with English technical terms, short and simple.
 
 ## Code map
 - `server-rs/src/`: `http.rs` routes and login, `model.rs` LM Studio and context, `db.rs` SQLite and backup, `skills.rs` skills and how one is picked.
-- `ui-rs/src/`: `lib.rs` the whole UI, `files.rs` attachments, `markdown.rs`, `docx.rs` (read and write), `dom.rs`.
+- `ui-rs/src/`: `lib.rs` the whole UI, `files.rs` attachments, `markdown.rs`, `docx.rs` (read and write), `office.rs` (reads Excel and PowerPoint), `dom.rs`.
 - `build-ui.sh`: builds `ui-rs/` into `docs/pkg/`. `docs/style.css`: colors are variables at the top.
 - `docs/config.js`: public server address, written by `server/publish.ps1`.
 - `test/server.test.mjs`: server tests with a fake LM Studio. `tools/real-model.mjs`: skill picking and speed with the real model, on the laptop only. `cargo test` in `ui-rs/`: UI safety tests.

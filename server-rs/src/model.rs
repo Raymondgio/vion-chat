@@ -55,9 +55,11 @@ pub async fn list(app: &App) -> Option<Vec<Model>> {
 }
 
 // ---------- what the model receives ----------
-// Cautious estimate: Indonesian text uses about 3 characters per token.
+// Cautious estimate: Indonesian text uses about 3 characters per token, but every digit and cell
+// border of a table is a token of its own.
 pub fn tokens(text: &str) -> usize {
-    text.encode_utf16().count().div_ceil(3)
+    let (single, rest) = text.chars().fold((0, 0), |(s, r), c| if c.is_ascii_digit() || c == '\t' || c == '\n' { (s + 1, r) } else { (s, r + c.len_utf16()) });
+    single + rest.div_ceil(3)
 }
 const IMAGE_TOKENS: usize = 2000;
 

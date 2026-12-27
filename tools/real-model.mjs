@@ -44,4 +44,8 @@ try {
   show('long doc', '-', await ask(big, { content: 'Requirement nomor 512 tahap berapa? Jawab singkat.', files: [{ name: 'panjang.txt', text: long }] }));
   show('long doc, second question', '-', await ask(big, { content: 'Kalau nomor 100? Jawab singkat.' }));
   const c = (await api('GET', `/api/chats/${big}`)).context; console.log('context', JSON.stringify(c));
+  // A workbook as the app sends it, near the reader's limit: does it fit, and is the token estimate high enough?
+  const table = await chat(); const lines = Array.from({ length: 1300 }, (_, i) => `${i + 2}\tTRX-${String(i).padStart(5, '0')}\t2026-0${i % 9 + 1}-1${i % 10}\t${(1000 * i + 7) * 3}`).join('\n');
+  show('big sheet', '-', await ask(table, { content: 'Berapa Nilai TRX-00777, dan di baris berapa? Jawab singkat.', files: [{ name: 'data.xlsx', text: `# Sheet: Transaksi\nRow\tA\tB\tC\n1\tID\tTanggal\tNilai\n${lines}` }] }), true);
+  console.log('expected 2331021 in row 779; context', JSON.stringify((await api('GET', `/api/chats/${table}`)).context));
 } catch (e) { console.log('FAILED', e.message); } finally { child.kill(); await new Promise((r) => setTimeout(r, 800)); fs.rmSync(data, { recursive: true, force: true }); }

@@ -9,7 +9,7 @@ fn number(data: &[u8], at: usize, width: usize) -> Option<usize> {
 }
 
 // One file out of a zip, found through the directory at its end.
-fn unzip(data: &[u8], wanted: &str) -> Option<Vec<u8>> {
+pub fn unzip(data: &[u8], wanted: &str) -> Option<Vec<u8>> {
     let end = (0..=data.len().checked_sub(22)?).rev().find(|i| data[*i..].starts_with(b"PK\x05\x06"))?;
     let mut at = number(data, end + 16, 4)?;
     for _ in 0..number(data, end + 10, 2)? {
@@ -30,7 +30,7 @@ fn unzip(data: &[u8], wanted: &str) -> Option<Vec<u8>> {
     None
 }
 
-fn unescape(text: &str) -> String {
+pub fn unescape(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find('&') {
@@ -250,7 +250,7 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 // A zip with its parts stored uncompressed.
-fn zip(files: &[(&str, String)]) -> Vec<u8> {
+pub fn zip(files: &[(&str, String)]) -> Vec<u8> {
     let (mut out, mut directory) = (Vec::new(), Vec::new());
     for (name, content) in files {
         let offset = out.len() as u32;

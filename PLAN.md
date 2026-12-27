@@ -8,7 +8,7 @@ Open raymondgio.github.io/vion-chat on a phone, log in, and chat with the AI mod
 ## Done
 - [x] Server: login, folders with instructions, chats, streaming, stop, edit, retry
 - [x] UI: folder sidebar, phone drawer, dark mode, search, install as app (PWA)
-- [x] Upload: images, PDF, Word (.docx), text files
+- [x] Upload: images, PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), text files
 - [x] Model picker (every chat model in LM Studio)
 - [x] Tests: server tests, browser check on phone and desktop sizes with a fake model
 
@@ -56,7 +56,10 @@ Added 2026-12-26:
   The picked skill is appended to the newest user message, so the earlier chat stays cacheable.
 - Under each answer: total time, tokens per second while writing, and token count.
 
-Next ideas, in order: read Excel and PowerPoint, a warning when the GPU is off, a backup outside the laptop, web search.
+- Excel: values of all sheets with row numbers and column letters, dates and percentages as shown, up to about 40,000 tokens.
+  PowerPoint: text, tables, chart numbers and speaker notes per slide. Pictures inside slides are not read.
+
+Next ideas, in order: a warning when the GPU is off, a backup outside the laptop, web search.
 
 Checked on the laptop with the real model (2026-12-26, `tools/real-model.mjs`): skill picking right in all test messages after one
 round of tuning, folder files used, about 65 tokens per second, picking adds under half a second. The model leaves only

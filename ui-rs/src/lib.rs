@@ -4,6 +4,7 @@ mod docx;
 mod dom;
 mod files;
 mod markdown;
+mod office;
 
 use api::{Error, TOKEN, call};
 use dom::*;
@@ -349,9 +350,9 @@ fn folder_picker(kept: Vec<Value>, save_row: &HtmlElement) -> (Attached, HtmlEle
     let picker = el("input", "");
     attr(&picker, "type", "file");
     attr(&picker, "multiple", "");
-    attr(&picker, "accept", ".pdf,.docx,.txt,.md,.csv,.json,.log");
+    attr(&picker, "accept", &files::DOCUMENTS.map(|d| format!(".{d}")).join(","));
     attr(&picker, "aria-label", "Tambah file ke folder");
-    let choose = button("", "+ Tambah file (PDF, Word, teks)");
+    let choose = button("", "+ Tambah file (PDF, Office, teks)");
     picker.set_hidden(true);
     let open = picker.clone();
     click(&choose, move || open.click());
@@ -371,7 +372,12 @@ fn folder_picker(kept: Vec<Value>, save_row: &HtmlElement) -> (Attached, HtmlEle
         spawn_local(async move {
             for file in chosen {
                 match files::read(file).await {
-                    Ok((data, _)) if data.get("text").is_some() => files.borrow_mut().push(data),
+                    Ok((data, note)) if data.get("text").is_some() => {
+                        files.borrow_mut().push(data);
+                        if note.is_some() {
+                            message.set_text_content(note.as_deref());
+                        }
+                    }
                     Ok(_) => message.set_text_content(Some("Folder hanya menerima file berisi teks.")),
                     Err(err) => message.set_text_content(Some(&err)),
                 }
@@ -666,10 +672,10 @@ async fn edit_skill(skill: Value) -> Result<(), Error> {
     let body = field("textarea", str_of(&skill, "body"), 30000);
     attr(&body, "required", "");
     let size = text("p", "", "");
-    // The same estimate as the server: 3 characters per token.
+    // The same estimate as the server.
     let measure = {
         let (body, size) = (body.clone(), size.clone());
-        move || size.set_text_content(Some(&format!("±{} token setiap kali dipakai", compact(value_of(&body).encode_utf16().count().div_ceil(3) as i64))))
+        move || size.set_text_content(Some(&format!("±{} token setiap kali dipakai", compact(office::tokens(&value_of(&body)) as i64))))
     };
     measure();
     on(&body, "input", move |_: Event| measure());
@@ -820,7 +826,7 @@ async fn download(content: String) -> Result<(), Error> {
     let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else { return Ok(()) };
     let mut title = state(|s| str_of(&s.chat, "title").to_string());
     if let Some((stem, end)) = title.rsplit_once('.') {
-        if ["pdf", "docx", "txt", "md", "csv", "json", "log", "jpg", "jpeg", "png"].contains(&end.to_lowercase().as_str()) {
+        if files::DOCUMENTS.iter().chain(&["jpg", "jpeg", "png"]).any(|d| end.eq_ignore_ascii_case(d)) {
             title = stem.to_string();
         }
     }
@@ -1226,7 +1232,7 @@ fn draw() {
                 if instructions { "instructions" } else { "" },
                 if instructions && files > 0 { " dan " } else { "" },
                 if files > 0 { format!("{files} file") } else { String::new() }),
-            _ => "Model AI di laptop rumah yang menjawab. Tombol + untuk upload gambar, PDF, Word atau teks.".into(),
+            _ => "Model AI di laptop rumah yang menjawab. Tombol + untuk upload gambar, PDF, Word, Excel, PowerPoint atau teks.".into(),
         };
         add(&empty, &[&text("h3", "", &title), &text("p", "", &note), &starters()]);
         nodes.push(empty);

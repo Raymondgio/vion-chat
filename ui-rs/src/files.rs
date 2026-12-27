@@ -1,5 +1,8 @@
 // Files are read on this device; only the text or a smaller image is sent.
-use crate::{docx, dom::*};
+use crate::{docx, dom::*, office};
+
+// Document types that can be read, by the end of the file name. Images come on top.
+pub const DOCUMENTS: [&str; 10] = ["pdf", "docx", "xlsx", "xlsm", "pptx", "txt", "md", "csv", "json", "log"];
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
@@ -73,25 +76,36 @@ pub async fn read(file: File) -> Result<(Value, Option<String>), String> {
     if file.type_().starts_with("image/") || kind == "heic" {
         return image(&file, &name).await.map(|v| (v, None)).ok_or(format!("{full}: gambar tidak bisa dibaca. Coba format JPG atau PNG."));
     }
-    if kind == "doc" {
-        return Err(format!("{full}: simpan dulu sebagai .docx."));
+    if ["doc", "xls", "ppt"].contains(&kind.as_str()) {
+        return Err(format!("{full}: format lama. Simpan dulu sebagai .{kind}x."));
     }
-    if !["pdf", "docx", "txt", "md", "csv", "json", "log"].contains(&kind.as_str()) {
+    if !DOCUMENTS.contains(&kind.as_str()) {
         return Err(format!("{full}: format belum didukung."));
     }
     let unreadable = || format!("{full} tidak bisa dibaca.");
-    let text = if kind == "pdf" || kind == "docx" {
+    let mut note = None;
+    let text = if ["pdf", "docx", "xlsx", "xlsm", "pptx"].contains(&kind.as_str()) {
         let buffer = JsFuture::from(file.array_buffer()).await.map_err(|_| unreadable())?;
         if kind == "pdf" {
             let mut notice = None;
             return pdf(buffer, &name, &mut notice).await.map(|v| (v, notice)).ok_or_else(unreadable);
         }
-        docx::read(&js_sys::Uint8Array::new(&buffer).to_vec()).ok_or_else(unreadable)?
+        let data = js_sys::Uint8Array::new(&buffer).to_vec();
+        if data.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
+            return Err(format!("{full} terkunci password. Simpan dulu tanpa password."));
+        }
+        if kind == "docx" {
+            docx::read(&data).ok_or_else(unreadable)?
+        } else {
+            let found = if kind == "pptx" { office::powerpoint(&data) } else { office::excel(&data) }.ok_or_else(unreadable)?;
+            note = found.note.map(|n| format!("{full}: {n}"));
+            found.text
+        }
     } else {
         JsFuture::from(file.text()).await.map_err(|_| unreadable())?.as_string().ok_or_else(unreadable)?
     };
     if text.trim().is_empty() {
         return Err(format!("{full} tidak berisi teks."));
     }
-    Ok((json!({ "name": name, "text": text }), None))
+    Ok((json!({ "name": name, "text": text }), note))
 }
